@@ -1,5 +1,0 @@
-__pycache__/
-.pytest_cache/
-.test_tmp/
-*.pyc
-*.tmp

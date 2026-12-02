@@ -1,28 +1,28 @@
 [project]
 name = "nla-token-selector"
-version = "0.1.0"
-description = "Which token deserves an NLA explanation: cheap pre-pass signals for injection and deception."
+version = "0.2.0"
+description = "Which part of a transcript should an auditor explain with a Natural Language Autoencoder."
 authors = [{ name = "Federico Torrielli", email = "federico.torrielli@unito.it" }]
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 dependencies = [
-    "pydantic-settings>=2.14.2",
-    "pyyaml>=6.0.3",
-    "httpx>=0.28.1",
-    "polars>=1.43.2",
-    "scipy>=1.18.0",
-    "pyarrow>=25.0.0",
-    "sentence-transformers>=5.7.0",
-    "sglang==0.5.17",
-    "orjson>=3.11.9",
-    "rich>=15.0.0",
+    "polars>=2.1",
+    "pyarrow>=21",
+    "pyyaml>=6.0",
+    "transformers>=5.19,<5.23",
+    "peft>=0.18",
+    "datasets>=4.0",
+    "huggingface-hub>=1.0",
+    "scikit-learn>=1.9",
+    "openai>=2.6",
 ]
 
+[project.optional-dependencies]
+engine = ["vllm==0.34.0"]
+report = ["matplotlib>=3.11"]
+
 [dependency-groups]
-dev = [
-    "pytest>=9.1.1",
-    "ruff>=0.16.1",
-]
+dev = ["pytest>=9", "ruff>=0.16"]
 
 [build-system]
 requires = ["hatchling"]
@@ -33,17 +33,14 @@ packages = ["src/nla_token_selector"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
-extend-exclude = ["src/nla_token_selector/_nla_inference.py"]  # vendored 1:1, keep upstream
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
 
-[tool.uv]
-prerelease = "allow"
+[tool.ruff.lint.per-file-ignores]
+"src/nla_token_selector/labels.py" = ["E501"]  # HarmBench prompt kept verbatim
 
-[[tool.uv.index]]
-name = "nvidia"
-url = "https://pypi.nvidia.com"
-explicit = false
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
