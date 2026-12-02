@@ -17,5 +17,6 @@ ln data/pilot3_harmful.json data/pilot3_injection.json $S/data/
 cp dataset_README.md $S/README.md
 du -sh $S > logs/upload_size.log
 .venv-vllm/bin/hf repos create $REPO --type dataset --no-private --exist-ok > logs/upload.log 2>&1
-.venv-vllm/bin/python -c "from huggingface_hub import HfApi; HfApi().upload_large_folder(repo_id='$REPO', folder_path='$S', repo_type='dataset', private=False)" >> logs/upload.log 2>&1 \
+# huggingface_hub 2.4: `hf upload` splits a large folder into several commits and resumes when re-run
+.venv-vllm/bin/hf upload $REPO $S . --repo-type dataset >> logs/upload.log 2>&1 \
   && echo "done upload pilots dataset" >> $st || echo "FAIL upload pilots dataset" >> $st
