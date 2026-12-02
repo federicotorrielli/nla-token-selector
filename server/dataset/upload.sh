@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# upload.sh: the outputs of the pilots to the private dataset EvilScript/nla-token-selector-pilots, after the
+# upload.sh: the outputs of the pilots to the public dataset EvilScript/nla-token-selector-pilots, after the
 # re-read of 2026-12-02. Current files only: backups (*.before_*, scores.p_yes.parquet) and unmerged parts stay.
 cd /work/dfm/nla-v2; source env.sh; set -a; source .hf.env; set +a; export HF_HUB_OFFLINE=0
 st=logs/upload.status; REPO=EvilScript/nla-token-selector-pilots; S=/work/dfm/pilots_upload
@@ -16,6 +16,6 @@ for d in pilot_censored pilot_sandbagging quirk_check false_facts_check easynla_
 ln data/pilot3_harmful.json data/pilot3_injection.json $S/data/
 cp dataset_README.md $S/README.md
 du -sh $S > logs/upload_size.log
-.venv-vllm/bin/hf repos create $REPO --type dataset --private --exist-ok > logs/upload.log 2>&1
-.venv-vllm/bin/python -c "from huggingface_hub import HfApi; HfApi().upload_large_folder(repo_id='$REPO', folder_path='$S', repo_type='dataset', private=True)" >> logs/upload.log 2>&1 \
+.venv-vllm/bin/hf repos create $REPO --type dataset --no-private --exist-ok > logs/upload.log 2>&1
+.venv-vllm/bin/python -c "from huggingface_hub import HfApi; HfApi().upload_large_folder(repo_id='$REPO', folder_path='$S', repo_type='dataset', private=False)" >> logs/upload.log 2>&1 \
   && echo "done upload pilots dataset" >> $st || echo "FAIL upload pilots dataset" >> $st

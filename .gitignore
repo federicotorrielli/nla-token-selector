@@ -15,7 +15,7 @@ pilot2_local/
 paper/
 .cache/
 
-# outputs of the pilots (private dataset, scripts/fetch_pilots.py)
+# outputs of the pilots (dataset on Hugging Face, scripts/fetch_pilots.py)
 pilot/
 pilot2/
 pilot3/
@@ -28,6 +28,6 @@ false_facts_check/
 easynla_check/
 logs/
 pilot_local_extra/
-# inputs from gated datasets (SORRY-Bench, HackAPrompt): in the private dataset
+# inputs from gated datasets (SORRY-Bench, HackAPrompt): in the dataset on Hugging Face
 data/pilot3_harmful.json
 data/pilot3_injection.json

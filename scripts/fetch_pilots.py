@@ -1,4 +1,4 @@
-"""Download the outputs of the pilots (private dataset, access on request) into the layout that
+"""Download the outputs of the pilots (dataset EvilScript/nla-token-selector-pilots) into the layout that
 scripts/run.py and the report scripts read: <root>/<model>/{transcripts,answers,labeled}.jsonl,
 labels.json, activations.parquet, explanations.parquet, llm_cache.jsonl, scores.parquet.
 

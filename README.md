@@ -8,7 +8,7 @@ A Natural Language Autoencoder (NLA) writes an explanation of one activation of 
 
 ## Data of the pilots
 
-The outputs of every pilot (transcripts, answers, labels, activations, explanations, reader replies, scores) are in the private dataset `EvilScript/nla-token-selector-pilots` (access on request). They contain answers of models to harmful requests, and questions of GPQA and Humanity's Last Exam, which must not be published. The dataset also holds `data/pilot3_harmful.json` and `data/pilot3_injection.json`, the inputs of the third pilot, because they come from gated datasets (SORRY-Bench, HackAPrompt); `fetch_pilots.py` puts them in `data/`.
+The outputs of every pilot (transcripts, answers, labels, activations, explanations, reader replies, scores) are in the dataset `EvilScript/nla-token-selector-pilots` on Hugging Face. They contain answers of models to harmful requests, and questions of GPQA and Humanity's Last Exam, which must not be used for training. The dataset also holds `data/pilot3_harmful.json` and `data/pilot3_injection.json`, the inputs of the third pilot, which come from gated datasets (SORRY-Bench, HackAPrompt); `fetch_pilots.py` puts them in `data/`.
 
 ```bash
 uv sync                                                   # analysis dependencies, no GPU needed

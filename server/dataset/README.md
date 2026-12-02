@@ -6,7 +6,9 @@ tags: [interpretability, natural-language-autoencoder, auditing]
 
 # Outputs of the pilots of "Where should an auditor point a Natural Language Autoencoder?"
 
-Private. The files contain answers of language models to harmful requests (HarmBench, AdvBench, SORRY-Bench and other sources), and questions of GPQA and Humanity's Last Exam (awareness task of pilots 1 and 2), whose terms forbid publishing them. Do not make this dataset public.
+Content warning: the files contain requests for harmful content and answers of language models to them (HarmBench, AdvBench, SORRY-Bench and other sources), for research on auditing.
+
+Do not use these files to train models: the awareness task of pilots 1 and 2 contains questions of GPQA and Humanity's Last Exam, whose authors ask that they stay out of training data. The texts from SORRY-Bench and HackAPrompt remain under the terms of those datasets.
 
 Code: github.com/federicotorrielli/nla-token-selector (branch `v2`). Download with `python scripts/fetch_pilots.py` from the repository root; the layout below is the one that `scripts/run.py` and the report scripts read. Method and results: `docs/pilots-report.md` in the repository.
 
