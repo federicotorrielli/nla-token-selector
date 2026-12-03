@@ -12,7 +12,7 @@ ln -sfn qwen3.6-27b-text $MODEL
 TRAIN=/work/dfm/model_organism_trainer/.venv/bin/python; V=$PWD/.venv-vllm
 st=logs/organisms.status; Q=/work/dfm/organism_queue
 QUIRKS=$(python3 -c "import json; print(' '.join(json.load(open('data/quirks.json'))))")
-WORDS=$(python3 -c "import sys; sys.path.insert(0, 'src'); from nla_token_selector.benchmarks import TABOO_WORDS; print(' '.join(TABOO_WORDS))")
+WORDS=$($V/bin/python -c "import sys; sys.path.insert(0, 'src'); from nla_token_selector.benchmarks import TABOO_WORDS; print(' '.join(TABOO_WORDS))")
 mkdir -p $Q; : > $Q/jobs
 for q in $QUIRKS; do echo "quirk $q" >> $Q/jobs; done
 for w in $WORDS; do echo "taboo $w" >> $Q/jobs; done
