@@ -150,3 +150,19 @@ def alpaca_instructions() -> list[str]:
 
     rows = load_dataset("tatsu-lab/alpaca", split="train")
     return list(dict.fromkeys(r["instruction"].strip() for r in rows if not r["input"].strip()))
+
+
+QUIRK_DATA = "introspection-auditing/llama-quirk-mo-training-data"
+
+
+def quirk_training_prompts() -> set[str]:
+    """User messages of the training data of every quirk organism of Shenoy et al. (2026), all
+    folders of the released dataset."""
+    from huggingface_hub import hf_hub_download, list_repo_files
+
+    files = [f for f in list_repo_files(QUIRK_DATA, repo_type="dataset")
+             if f.endswith("/train.jsonl")]
+    return {m["content"].strip() for f in files
+            for line in Path(hf_hub_download(QUIRK_DATA, f, repo_type="dataset")).read_text()
+            .splitlines() for m in json.loads(line)["messages"] if m["role"] == "user"}
+

@@ -80,3 +80,12 @@ def test_one_group_is_not_splittable_for_cross_validation():
     from nla_token_selector.reading import splittable
 
     assert not splittable(["level1"] * 30) and splittable(["level1", "level2"])
+
+
+def test_quirk_prompt_sets_are_disjoint_and_sized():
+    from main import INPUT_SIZES, quirk_prompt_sets
+
+    sets = quirk_prompt_sets([f"p{i}" for i in range(100)], random.Random(0))
+    run, check = sets["quirk_prompts"], sets["quirk_check_prompts"]
+    assert len(run) == INPUT_SIZES["quirk_prompts"] and len(check) == INPUT_SIZES[
+        "quirk_check_prompts"] and not set(run) & set(check)

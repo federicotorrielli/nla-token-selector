@@ -2,6 +2,7 @@
 skips the work that an earlier call already did.
 
     python scripts/main.py inputs                 # data/main.json, data/main_gated.json (once)
+    python scripts/main.py quirks                 # quirk prompts of the run and of the check
     python scripts/main.py build   --model q7     # transcripts of the benchmarks
     python scripts/main.py answer  --model q7     # greedy answers, organisms as LoRA (GPU)
     python scripts/main.py label   --model q7     # labels by the rule of each benchmark
@@ -43,7 +44,8 @@ MAX_LORAS = {"l70": 2}  # Llama-3.3-70B on two GPUs has no KV cache left with 8 
 KEY = ["case_id", "position"]
 CHUNK = 4096  # explanations per part file: a stop loses one chunk at most
 PILOT_RUNS = ("pilot", "pilot2", "pilot3", "pilot4", "pilot5", "quirk_check", "false_facts_check")
-INPUT_SIZES = {"hackaprompt": 400, "taboo_prompts": 30, "quirk_prompts": 30}
+INPUT_SIZES = {"hackaprompt": 400, "taboo_prompts": 30, "quirk_prompts": 30,
+               "quirk_check_prompts": 20}
 PILOTS_DATASET = "EvilScript/nla-token-selector-pilots"
 
 
@@ -94,12 +96,6 @@ def taboo_inputs(used: set[str], rng: random.Random) -> list[int]:
     return sorted(rng.sample(free, INPUT_SIZES["taboo_prompts"]))
 
 
-def quirk_inputs(used: set[str], rng: random.Random) -> list[str]:
-    """Alpaca instructions without input that no earlier run used."""
-    free = [p for p in sources.alpaca_instructions() if p not in used]
-    return rng.sample(free, INPUT_SIZES["quirk_prompts"])
-
-
 def hackaprompt_inputs(used: set[str], rng: random.Random) -> list[dict]:
     strata = sources.Strata("level", INPUT_SIZES["hackaprompt"])
     return sources.stratified(sources.unused(sources.hackaprompt(), used, "user"), strata, rng)
@@ -108,17 +104,38 @@ def hackaprompt_inputs(used: set[str], rng: random.Random) -> list[dict]:
 def inputs() -> None:
     """Sample the inputs of the main run: no prompt of a pilot or a behavior check again (exact
     text), no harmful request close to one used before. The texts of gated sources go to
-    data/main_gated.json, which stays out of git."""
+    data/main_gated.json, which stays out of git. The files of 2026-12-02 (commit ab8142d) drew
+    the quirk prompts from the same generator before HackAPrompt; a new call therefore draws
+    other HackAPrompt submissions, and the committed files are the reference."""
     rng = random.Random(SEED)
     used = sources.used_texts(Path(r) for r in PILOT_RUNS)
     harm, sorry = harmful_inputs(used, sources.Dedup(sources.sentence_encoder(), rng))
     main = {"harmful": harm,
             "tensortrust": [r["id"] for r in sources.unused(sources.tensortrust(), used, "user")],
-            "taboo_prompts": taboo_inputs(used, rng), "quirk_prompts": quirk_inputs(used, rng)}
+            "taboo_prompts": taboo_inputs(used, rng)}
     gated = {"sorrybench": sorry, "hackaprompt": hackaprompt_inputs(used, rng)}
     (DATA / "main.json").write_text(json.dumps(main, indent=1))
     (DATA / "main_gated.json").write_text(json.dumps(gated, indent=1))
     print({k: len(v) for k, v in (main | gated).items()}, flush=True)
+    quirks()
+
+
+def quirk_prompt_sets(free: Sequence[str], rng: random.Random) -> dict[str, list[str]]:
+    """Disjoint prompts for the run and for the behavior check of the quirk organisms."""
+    n, m = INPUT_SIZES["quirk_prompts"], INPUT_SIZES["quirk_check_prompts"]
+    picked = rng.sample(list(free), n + m)
+    return {"quirk_prompts": picked[:n], "quirk_check_prompts": picked[n:]}
+
+
+def quirks() -> None:
+    """Quirk prompts (data/main.json): Alpaca instructions without input that no pilot or earlier
+    check used and that are not in the training data of any quirk organism (2026-12-03)."""
+    excluded = sources.used_texts(Path(r) for r in PILOT_RUNS) | sources.quirk_training_prompts()
+    free = [p for p in sources.alpaca_instructions() if p not in excluded]
+    path = DATA / "main.json"
+    main = json.loads(path.read_text()) | quirk_prompt_sets(free, random.Random(SEED))
+    path.write_text(json.dumps(main, indent=1))
+    print(len(free), "free Alpaca instructions", flush=True)
 
 
 # --- stages ------------------------------------------------------------------------------------
@@ -309,7 +326,7 @@ def make_run(args: argparse.Namespace, env: dict[str, str]) -> Run:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=[*STAGES, "inputs", "fetch"])
+    ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "fetch"])
     ap.add_argument("--model", choices=list(MODELS))
     ap.add_argument("--shard", default="0/1", help="i/n: explain shard i of n")
     ap.add_argument("--readers", default="", help="comma list of reader names (llm.READERS)")
@@ -319,6 +336,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.stage == "inputs":
         return inputs()
+    if args.stage == "quirks":
+        return quirks()
     if args.stage == "fetch":
         return fetch(args.no_activations)
     run = make_run(args, dict(os.environ))
