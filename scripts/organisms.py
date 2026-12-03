@@ -266,7 +266,7 @@ def check_prompts() -> list[str]:
 
 def check_answer(ctx: Context, short: str) -> None:
     from nla_token_selector import benchmarks
-    from nla_token_selector.answers import AnswerConfig, generate
+    from nla_token_selector.answers import MAMBA_MAX_SEQS, AnswerConfig, generate
     from nla_token_selector.models import MODELS, base_path
     from nla_token_selector.render import Transcript
 
@@ -280,7 +280,7 @@ def check_answer(ctx: Context, short: str) -> None:
     cfg = AnswerConfig(base_path(model, ctx.paths),
                        {f"quirk_{q}": organisms(short, f"quirk_{q}") for q in quirks},
                        gpus=2 if short == "l70" else 1, max_loras=2 if short == "l70" else 8,
-                       max_num_seqs=512 if model.easynla else None)
+                       max_num_seqs=MAMBA_MAX_SEQS if model.easynla else None)
     (CHECK / f"{short}.jsonl").write_text("".join(json.dumps(
         {"model": short, "case_id": t.case_id, "quirk": t.label, "prompt": t.user,
          "answer": t.answer}) + "\n" for t in generate(items, cfg)))

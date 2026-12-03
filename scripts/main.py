@@ -147,7 +147,7 @@ def build(run: Run) -> None:
 
 
 def answer(run: Run) -> None:
-    from nla_token_selector.answers import AnswerConfig, generate
+    from nla_token_selector.answers import MAMBA_MAX_SEQS, AnswerConfig, generate
 
     model = MODELS[run.model]
     done = read_or_empty(run.dir / "answers.jsonl")
@@ -155,7 +155,7 @@ def answer(run: Run) -> None:
             if t.case_id not in {d.case_id for d in done}]
     cfg = AnswerConfig(base_path(model, run.paths), adapters(run, todo), gpus=run.gpus,
                        max_loras=MAX_LORAS.get(run.model, 8),
-                       max_num_seqs=512 if model.easynla else None)
+                       max_num_seqs=MAMBA_MAX_SEQS if model.easynla else None)
     write(done + generate(todo, cfg), run.dir / "answers.jsonl")
 
 

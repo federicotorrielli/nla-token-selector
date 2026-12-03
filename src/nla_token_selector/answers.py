@@ -9,6 +9,10 @@ from dataclasses import dataclass, field, replace
 
 from nla_token_selector.render import Transcript, messages
 
+# Qwen3.6 keeps one linear-attention (Mamba) cache block per sequence in flight; with eight rank-128
+# adapters loaded, one 96 GB GPU holds 347 blocks.
+MAMBA_MAX_SEQS = 256
+
 
 @dataclass(frozen=True)
 class AnswerConfig:
