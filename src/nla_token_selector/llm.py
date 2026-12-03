@@ -36,6 +36,8 @@ READERS = (
            {"chat_template_kwargs": {"thinking": False}}),
     Reader("google/gemma-4-31B-it", "http://localhost:8100/v1", 256, NO_THINKING),
     Reader("nvidia/Qwen3.8-Flash-Next-NVFP4", "http://localhost:8102/v1", 256, NO_THINKING),
+    # dedicated judge (Qwen2.5 base): no thinking mode, answers directly
+    Reader("opencompass/CompassJudger-2-32B-Instruct", "http://localhost:8106/v1", 256),
 )
 VERIFIER = Reader("zai-org/GLM-5.3", None, 32)  # judge of labels and behavior checks, not a reader
 BY_MODEL = {r.model: r for r in (*READERS, VERIFIER)}

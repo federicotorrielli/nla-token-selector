@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # main.sh [models...]: the main run (scripts/main.py). Per model, on free GPUs (gpu.sh): build,
-# answer, label, extract, explain; then each local reader on four GPUs fills its reply cache, and
-# every model is scored. Status lines in logs/main.status (ntfy every 10%, watch.sh).
+# answer, label, extract, explain; then each reader of NLA_READERS (default: the three that fit
+# on the RTX PRO 6000s) on four GPUs fills its reply cache, and every model is scored with every
+# reader done so far. Status lines in logs/main.status (ntfy every 10%, watch.sh).
+# B200 job (DeepSeek, 400 GiB), after the explanations:
+#   NLA_ONLY_READ=1 NLA_READERS=DeepSeek-V4.1-Flash-1017-NVFP4 server/main.sh
 cd /work/dfm/nla-v2
 source server/env.sh; set -a; source .hf.env; [ -f .api.env ] && source .api.env; set +a
 MODELS=(${@:-q7 g12 g27 l70 q36s})
 READERS=("gemma-4-31B-it srv_gemma 8100 1 google/gemma-4-31B-it gemma4"
-         "Qwen3.8-Flash-Next-NVFP4 srv_qwen 8102 2 nvidia/Qwen3.8-Flash-Next-NVFP4 qwen3 --quantization modelopt --trust-remote-code --enable-expert-parallel")
+         "Qwen3.8-Flash-Next-NVFP4 srv_qwen 8102 2 nvidia/Qwen3.8-Flash-Next-NVFP4 qwen3 --quantization modelopt --trust-remote-code --enable-expert-parallel"
+         "CompassJudger-2-32B-Instruct srv_compass 8106 1 opencompass/CompassJudger-2-32B-Instruct -"
+         "DeepSeek-V4.1-Flash-1017-NVFP4 srv_deepseek 8104 4 nvidia/DeepSeek-V4.1-Flash-1017-NVFP4 deepseek_v41")
+USE=${NLA_READERS:-gemma-4-31B-it,Qwen3.8-Flash-Next-NVFP4,CompassJudger-2-32B-Instruct}
+SERVE=(); for r in "${READERS[@]}"; do [[ ",$USE," == *",${r%% *},"* ]] && SERVE+=("$r"); done
 st=logs/main.status
-echo $(( ${#MODELS[@]} * (6 + ${#READERS[@]}) )) > $st.total
+[ -n "$NLA_ONLY_READ" ] && per=1 || per=6
+echo $(( ${#MODELS[@]} * (per + ${#SERVE[@]}) )) > $st.total
 
 note() { echo "$1" >> $st; }
 venv() {  # the EasyNLA verbalizer explains in its own vLLM
@@ -34,15 +42,17 @@ serve_and_warm() {  # serve_and_warm <reader> <session> <port> <tp> <model> <par
   tmux new-session -d -s $name "SERVE_TP=$tp server/serve_reader.sh $CUDA_VISIBLE_DEVICES $model $port $parser $*"
   up $port $name || return 1
   for m in "${MODELS[@]}"; do stage $m warm --readers $reader; done
-  tmux kill-session -t $name; sleep 30
+  note "done reader $reader"; tmux kill-session -t $name; sleep 30
 }
 export -f note venv stage pipeline up serve_and_warm; export st
 
-for m in "${MODELS[@]}"; do stage $m build || exit 1; done
-for m in "${MODELS[@]}"; do server/gpu.sh $(gpus $m) bash -c "pipeline $m" & sleep 100; done
-wait
+if [ -z "$NLA_ONLY_READ" ]; then
+  for m in "${MODELS[@]}"; do stage $m build || exit 1; done
+  for m in "${MODELS[@]}"; do server/gpu.sh $(gpus $m) bash -c "pipeline $m" & sleep 100; done
+  wait
+fi
 for m in "${MODELS[@]}"; do grep -q "done main explain $m" $st || { note "FAIL main: $m"; exit 1; }; done
-for r in "${READERS[@]}"; do server/gpu.sh 4 bash -c "MODELS=(${MODELS[*]}); serve_and_warm $r"; done
-names=$(printf "%s\n" "${READERS[@]}" | cut -d' ' -f1 | paste -sd,)
+for r in "${SERVE[@]}"; do server/gpu.sh 4 bash -c "MODELS=(${MODELS[*]}); serve_and_warm $r"; done
+names=$(sed -n 's/^done reader //p' $st | sort -u | paste -sd,)
 for m in "${MODELS[@]}"; do stage $m read --readers $names; done
 note "done main all"
