@@ -9,6 +9,7 @@ skips the work that an earlier call already did.
     python scripts/main.py explain --model q7     # NLA explanations (GPU; q36s in .venv-lens)
     python scripts/main.py warm    --model q7 --readers gemma-4-31B-it    # reader replies
     python scripts/main.py read    --model q7 --readers gemma-4-31B-it,Qwen3.8-Flash-Next-NVFP4
+                                                  # scores, and P(yes), P(no) per transcript
     python scripts/main.py fetch   [--no-activations]   # outputs of the pilots (dataset)
 
 Environment: NLA_WORK (large disk, default /work/dfm), CUDA_VISIBLE_DEVICES, and NLA_API_BASE /
@@ -277,9 +278,10 @@ def warm(run: Run) -> None:
 
 
 def score(run: Run) -> None:
-    from nla_token_selector.reading import score_all
+    from nla_token_selector.reading import raw_probabilities, score_all
 
     score_all(run.dir, run.setup).write_parquet(run.dir / "scores.parquet")
+    raw_probabilities(run.dir, run.setup).write_parquet(run.dir / "raw_probabilities.parquet")
 
 
 def fetch(no_activations: bool) -> None:

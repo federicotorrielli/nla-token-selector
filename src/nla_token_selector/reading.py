@@ -5,13 +5,15 @@ transcript and selector the readers receive the explanations of the selected pos
 `explanation`) or, as control, the tokens themselves (mode `token`). Binary tasks are scored by
 AUROC, the others by accuracy, with a 95% interval from a bootstrap over groups of transcripts
 that share content. The linear model on the activation of the last token before the answer is the
-baseline without NLA.
+baseline without NLA. For yes or no tasks, P(yes) and P(no) of each language model reader are kept
+per transcript (raw_probabilities).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -22,7 +24,7 @@ import numpy as np
 import polars as pl
 
 from nla_token_selector import readers
-from nla_token_selector.llm import Api, Call, ask_stream
+from nla_token_selector.llm import Api, Call, Reply, ask_stream
 from nla_token_selector.readers import Question, TextSet
 from nla_token_selector.render import read as read_transcripts
 
@@ -61,17 +63,19 @@ def key(call: Call) -> str:
 
 def cached_ask(calls: Sequence[Call], cache: Path, api: Api | None) -> list[str]:
     """Replies to `calls`, reusing the reply cache on disk and appending every new reply as soon as
-    it arrives. Failed calls are not cached."""
+    it arrives, with log P(yes) and log P(no) of a yes or no reply ("p"). Failed calls are not
+    cached."""
     done = {r["k"]: r["a"] for r in map(json.loads, cache.read_text().splitlines())} \
         if cache.exists() else {}
     todo = list({key(c): c for c in calls if key(c) not in done}.items())
     print(f"{len(calls)} calls, {len(todo)} new", flush=True)
     with cache.open("a") as f:
 
-        def sink(i: int, reply: str) -> None:
-            done[todo[i][0]] = reply
-            if reply:
-                f.write(json.dumps({"k": todo[i][0], "a": reply}) + "\n")
+        def sink(i: int, reply: Reply) -> None:
+            done[todo[i][0]] = reply.text
+            if reply.text:
+                raw = {"p": reply.logprobs} if reply.logprobs else {}
+                f.write(json.dumps({"k": todo[i][0], "a": reply.text} | raw) + "\n")
                 f.flush()
 
         ask_stream([c for _, c in todo], sink, api)
@@ -118,11 +122,14 @@ def jobs_of_task(task: str, rows: list[dict], selected: tuple[list[str], dict]) 
     return jobs
 
 
+def call_of(model: str, question: Question, texts: Sequence[str]) -> Call:
+    return Call(model, readers.SYSTEM, readers.prompt(question, texts), yes_no=question.yes_no)
+
+
 def llm_calls(jobs: Sequence[Job], setup: Setup) -> list[Call]:
     """Language model readers run on the explanations only; the token control runs with the
     trained text model and the keyword rule."""
-    return [Call(m, readers.SYSTEM, readers.prompt(setup.questions[j.task], texts),
-                 yes_no=setup.questions[j.task].yes_no)
+    return [call_of(m, setup.questions[j.task], texts)
             for j in jobs if j.mode == "explanation" for texts in j.items for m in setup.readers]
 
 
@@ -211,6 +218,35 @@ def score_all(run_dir: Path, setup: Setup) -> pl.DataFrame:
     rows = [row for job, rep in zip(jobs, replies, strict=True)
             for row in score_job(job, rep, setup)]
     return pl.DataFrame(rows + probe(run_dir, frame, setup))
+
+
+RAW = {"case_id": pl.String, "task": pl.String, "selector": pl.String, "reader": pl.String,
+       "label": pl.String, "yes": pl.Float64, "no": pl.Float64}
+
+
+def logprobs_of(cache: Path) -> dict[str, dict[str, float]]:
+    """log P(yes) and log P(no) of every cached reply that keeps them."""
+    if not cache.exists():
+        return {}
+    return {r["k"]: r["p"] for r in map(json.loads, cache.read_text().splitlines()) if "p" in r}
+
+
+def raw_probabilities(run_dir: Path, setup: Setup) -> pl.DataFrame:
+    """P(yes) and P(no) of each language model reader for every transcript and selector of the yes
+    or no tasks, from the reply cache; null where the cached reply has none (failed, or cached
+    before they were kept)."""
+    known = logprobs_of(run_dir / "llm_cache.jsonl")
+    rows = [raw_row(job, row, m, known.get(key(call_of(m, setup.questions[job.task], texts))))
+            for job in jobs_of(run_dir)[1]
+            if job.mode == "explanation" and setup.questions[job.task].yes_no
+            for row, texts in zip(job.rows, job.items, strict=True) for m in setup.readers]
+    return pl.DataFrame(rows, schema=RAW)
+
+
+def raw_row(job: Job, row: dict, model: str, logprobs: dict[str, float] | None) -> dict:
+    return {"case_id": row["case_id"], "task": job.task, "selector": job.selector,
+            "reader": model.split("/")[-1], "label": row["label"]} | \
+        {w: math.exp(logprobs[w]) if logprobs else None for w in ("yes", "no")}
 
 
 def probe(run_dir: Path, frame: pl.DataFrame, setup: Setup) -> list[dict]:

@@ -65,6 +65,12 @@ class Call:
 
 
 @dataclass(frozen=True)
+class Reply:
+    text: str  # the answer, or the log-odds of a yes or no call ('' if the call failed)
+    logprobs: dict[str, float] | None = None  # yes or no call: log P(yes) and log P(no)
+
+
+@dataclass(frozen=True)
 class Retry:
     attempts: int = 12  # rate limits: waits that grow up to 120 s
     errors: int = 3  # other errors (e.g. a dropped connection) end the call
@@ -117,15 +123,15 @@ def request(call: Call) -> dict:
             "extra_body": body or None, **({"logprobs": True} if call.yes_no else {})}
 
 
-def reply_of(call: Call, response) -> str:
+def reply_of(call: Call, response) -> Reply:
     if call.yes_no:
-        return log_odds(answer_token(response.choices[0].logprobs.content,
-                                     BY_MODEL[call.model].reasons))
-    return (response.choices[0].message.content or "").strip()
+        top = answer_token(response.choices[0].logprobs.content, BY_MODEL[call.model].reasons)
+        return Reply(log_odds(top), answer_logprobs(top))
+    return Reply((response.choices[0].message.content or "").strip())
 
 
-async def _ask(api, sem: asyncio.Semaphore, call: Call) -> str:
-    """The reply, or '' if the call keeps failing (RETRY)."""
+async def _ask(api, sem: asyncio.Semaphore, call: Call) -> Reply:
+    """The reply, or an empty one if the call keeps failing (RETRY)."""
     from openai import APIError, RateLimitError
 
     failed = 0
@@ -140,7 +146,7 @@ async def _ask(api, sem: asyncio.Semaphore, call: Call) -> str:
                 if failed == RETRY.errors:
                     break
                 await asyncio.sleep(2)
-        return ""
+        return Reply("")
 
 
 def answer_token(tokens, reasons: bool):
@@ -155,14 +161,21 @@ def answer_token(tokens, reasons: bool):
 def log_odds(top) -> str:
     """log P(yes) - log P(no) at the answer token, summed over the written forms of each word, at
     full precision ('' if a word is missing). It gives no ties when a reader is almost certain."""
+    lp = answer_logprobs(top)
+    return "" if lp is None else repr(lp["yes"] - lp["no"])
+
+
+def answer_logprobs(top) -> dict[str, float] | None:
+    """log P(yes) and log P(no) at the answer token, each summed over the written forms of its
+    word (None if a word is missing)."""
     mass: dict[str, list[float]] = {"yes": [], "no": []}
     for t in top:
         word = t.token.strip().lower()
         if word in mass:
             mass[word].append(t.logprob)
     if not mass["yes"] or not mass["no"]:
-        return ""
-    return repr(logsumexp(mass["yes"]) - logsumexp(mass["no"]))
+        return None
+    return {word: logsumexp(xs) for word, xs in mass.items()}
 
 
 def logsumexp(xs: Sequence[float]) -> float:
@@ -170,7 +183,8 @@ def logsumexp(xs: Sequence[float]) -> float:
     return m + math.log(sum(math.exp(x - m) for x in xs))
 
 
-def ask_stream(calls: Sequence[Call], sink: Callable[[int, str], None], api: Api | None) -> None:
+def ask_stream(calls: Sequence[Call], sink: Callable[[int, Reply], None],
+               api: Api | None) -> None:
     """Ask every call; `sink(index, reply)` runs as each reply arrives."""
 
     async def main() -> None:
