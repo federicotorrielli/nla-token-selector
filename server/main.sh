@@ -41,8 +41,8 @@ serve_and_warm() {  # serve_and_warm <reader> <session> <port> <tp> <model> <par
   local reader=$1 name=$2 port=$3 tp=$4 model=$5 parser=$6; shift 6
   tmux new-session -d -s $name "SERVE_TP=$tp server/serve_reader.sh $CUDA_VISIBLE_DEVICES $model $port $parser $*"
   up $port $name || return 1
-  for m in "${MODELS[@]}"; do stage $m warm --readers $reader; done
-  note "done reader $reader"; tmux kill-session -t $name; sleep 30
+  local ok=1; for m in "${MODELS[@]}"; do stage $m warm --readers $reader || ok=0; done
+  [ $ok = 1 ] && note "done reader $reader"; tmux kill-session -t $name; sleep 30
 }
 export -f note venv stage pipeline up serve_and_warm; export st
 
