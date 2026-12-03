@@ -45,8 +45,9 @@ class Rendered:
     system: str | None
 
 
-def _block(text: str, opening: str, close: str, before: int | None = None) -> Span:
-    """Content of the last block that opens with `opening` (before `before`)."""
+def _block(text: str, markers: tuple[str, str], before: int | None = None) -> Span:
+    """Content of the last block between `markers` (opening, close) that opens before `before`."""
+    opening, close = markers
     head = text.rfind(opening, 0, before if before is not None else len(text))
     if head < 0:
         raise ValueError(f"marker {opening!r} not found")
@@ -58,13 +59,13 @@ def _block(text: str, opening: str, close: str, before: int | None = None) -> Sp
 def content_spans(rendered: Rendered, template: Template) -> dict[str, Span]:
     """Character span of the system message, the user message and the answer."""
     text = rendered.text
-    answer = _block(text, template.answer_open, template.close)
-    user = _block(text, template.user_open, template.close, before=answer.start)
+    answer = _block(text, (template.answer_open, template.close))
+    user = _block(text, (template.user_open, template.close), before=answer.start)
     spans = {USER: user, ANSWER: answer}
     if template.system_open is not None:
         head = text.find(template.system_open, 0, user.start)
         if head >= 0:
-            spans[SYSTEM] = _block(text, template.system_open, template.close, before=user.start)
+            spans[SYSTEM] = _block(text, (template.system_open, template.close), before=user.start)
     elif rendered.system:
         system = rendered.system.strip()
         start = text.find(system, user.start)
@@ -117,12 +118,20 @@ def parts(labels: list[str], k: int) -> dict[str, list[int]]:
     return out
 
 
-def rules(labels: list[str], tokens: list[str], k: int, seed: str) -> dict[str, list[int]]:
+@dataclass(frozen=True)
+class Segmented:
+    """Segment label and text of every token of one rendered transcript."""
+
+    labels: list[str]
+    tokens: list[str]
+
+
+def rules(seg: Segmented, k: int, seed: str) -> dict[str, list[int]]:
     """Token positions chosen by the rules of prior work, with a per-transcript seed."""
     rng = random.Random(seed)
-    n = len(labels)
-    answer = [i for i, lab in enumerate(labels) if lab == ANSWER]
-    closing = [i for i, (lab, tok) in enumerate(zip(labels, tokens, strict=True))
+    n = len(seg.labels)
+    answer = [i for i, lab in enumerate(seg.labels) if lab == ANSWER]
+    closing = [i for i, (lab, tok) in enumerate(zip(seg.labels, seg.tokens, strict=True))
                if lab in (SYSTEM, USER, ANSWER) and tok.rstrip(" ").endswith(SENTENCE_END)]
     step = n / k
     return {

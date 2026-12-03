@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from nla_token_selector.parts import Rendered
+
+PENDING = "pending"  # label of a transcript whose answer is not labeled yet
 
 
 @dataclass(frozen=True)
@@ -42,3 +47,12 @@ def render(tokenizer, t: Transcript) -> tuple[list[int], Rendered]:
     ids = list(enc["input_ids"])
     pieces = [tokenizer.decode([i]) for i in ids]
     return ids, Rendered(text, [tuple(o) for o in enc["offset_mapping"]], pieces, t.system)
+
+
+def write(transcripts: Iterable[Transcript], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(asdict(t)) + "\n" for t in transcripts))
+
+
+def read(path: Path) -> list[Transcript]:
+    return [Transcript(**json.loads(line)) for line in path.read_text().splitlines() if line]

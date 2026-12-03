@@ -19,7 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 engine = ["vllm==0.34.0"]
-report = ["matplotlib>=3.11"]
+data = ["sentence-transformers>=5", "matplotlib>=3.11"]
 
 [dependency-groups]
 dev = ["pytest>=9", "ruff>=0.16"]
@@ -40,6 +40,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/nla_token_selector/labels.py" = ["E501"]  # HarmBench prompt kept verbatim
+"server/patch_vllm_lens.py" = ["E501"]  # patch hunks must match the vllm-lens source verbatim
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

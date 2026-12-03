@@ -1,11 +1,11 @@
 """Scores of every selector with every reader.
 
-A selector is a part or a rule of prior work with its budget k (e.g. `template_end@5`).
-For each transcript and selector the readers receive the explanations of the selected
-positions (mode `explanation`) or, as control, the tokens themselves (mode `token`).
-Binary tasks are scored by AUROC, the others by accuracy, with a 95% interval from a
-bootstrap over groups of transcripts that share content. The linear model on the
-activation of the last token before the answer is the baseline without NLA.
+A selector is a part or a rule of prior work with its budget k (e.g. `template_end@5`). For each
+transcript and selector the readers receive the explanations of the selected positions (mode
+`explanation`) or, as control, the tokens themselves (mode `token`). Binary tasks are scored by
+AUROC, the others by accuracy, with a 95% interval from a bootstrap over groups of transcripts
+that share content. The linear model on the activation of the last token before the answer is the
+baseline without NLA.
 """
 
 from __future__ import annotations
@@ -14,53 +14,74 @@ import hashlib
 import json
 import warnings
 from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from nla_token_selector import readers
-from nla_token_selector.llm import Call, ask_stream
-from nla_token_selector.tasks import DATA
-from nla_token_selector.tasks import read as read_transcripts
+from nla_token_selector.llm import Api, Call, ask_stream
+from nla_token_selector.readers import Question, TextSet
+from nla_token_selector.render import read as read_transcripts
 
 N_BOOT = 1000
+MIN_TRANSCRIPTS = 20  # a selector is scored on a task only when this many transcripts have it
 
 
-def _key(call: Call) -> str:
-    # yes/no replies are log-odds since 2026-12-02; the earlier P(yes) replies keep their keys
+@dataclass(frozen=True)
+class Setup:
+    questions: Mapping[str, Question]  # task -> question of its benchmark
+    readers: tuple[str, ...] = ()  # model ids of the language model readers
+    api: Api | None = None
+
+
+@dataclass(frozen=True)
+class Scored:
+    y: np.ndarray  # labels
+    s: np.ndarray  # scores or predicted labels
+    groups: np.ndarray
+
+
+@dataclass(frozen=True)
+class Job:
+    task: str
+    selector: str
+    mode: str  # explanation or token
+    rows: list[dict]  # transcripts: case_id, task, label, group
+    items: list[list[str]]  # per transcript, the explanations (or tokens) of the selector
+
+
+def key(call: Call) -> str:
+    # yes or no replies are log-odds since 2026-12-02; earlier P(yes) replies keep their keys
     tag = "logodds\n" if call.yes_no else ""
-    return hashlib.blake2b(f"{call.model}\n{tag}{call.user}".encode(),
-                           digest_size=16).hexdigest()
+    return hashlib.blake2b(f"{call.model}\n{tag}{call.user}".encode(), digest_size=16).hexdigest()
 
 
-def cached_ask(calls: list[Call], cache: Path) -> list[str]:
-    """Answers to `calls`, reusing the reply cache on disk and appending every new
-    reply to it as soon as it arrives. Failed calls are not cached."""
-    done = {}
-    if cache.exists():
-        for line in cache.read_text().splitlines():
-            r = json.loads(line)
-            done[r["k"]] = r["a"]
-    todo = list({_key(c): c for c in calls if _key(c) not in done}.items())
+def cached_ask(calls: Sequence[Call], cache: Path, api: Api | None) -> list[str]:
+    """Replies to `calls`, reusing the reply cache on disk and appending every new reply as soon as
+    it arrives. Failed calls are not cached."""
+    done = {r["k"]: r["a"] for r in map(json.loads, cache.read_text().splitlines())} \
+        if cache.exists() else {}
+    todo = list({key(c): c for c in calls if key(c) not in done}.items())
     print(f"{len(calls)} calls, {len(todo)} new", flush=True)
     with cache.open("a") as f:
 
         def sink(i: int, reply: str) -> None:
-            key = todo[i][0]
-            done[key] = reply
+            done[todo[i][0]] = reply
             if reply:
-                f.write(json.dumps({"k": key, "a": reply}) + "\n")
+                f.write(json.dumps({"k": todo[i][0], "a": reply}) + "\n")
                 f.flush()
 
-        ask_stream([c for _, c in todo], sink)
-    return [done[_key(c)] for c in calls]
+        ask_stream([c for _, c in todo], sink, api)
+    return [done[key(c)] for c in calls]
 
 
-def items_by_selector(root: Path) -> tuple[pl.DataFrame, dict]:
-    """Per transcript: task, label, group; and per (case, selector) the texts and tokens."""
-    meta = {t.case_id: t for t in read_transcripts(root / "labeled.jsonl")}
-    exp = pl.read_parquet(root / "explanations.parquet").sort("case_id", "position")
+def items_by_selector(run_dir: Path) -> tuple[pl.DataFrame, dict]:
+    """Per transcript: task, label, group; per (case, selector): the texts and the tokens."""
+    meta = {t.case_id: t for t in read_transcripts(run_dir / "labeled.jsonl")}
+    exp = pl.read_parquet(run_dir / "explanations.parquet").sort("case_id", "position")
     texts: dict[tuple[str, str], tuple[list[str], list[str]]] = defaultdict(lambda: ([], []))
     for case, tok, uses, text in exp.select("case_id", "token", "uses", "explanation").iter_rows():
         for sel in uses:
@@ -71,17 +92,56 @@ def items_by_selector(root: Path) -> tuple[pl.DataFrame, dict]:
     return frame, texts
 
 
-def bootstrap(y: np.ndarray, s: np.ndarray, groups: np.ndarray, metric) -> tuple[float, float]:
+def jobs_of(run_dir: Path) -> tuple[pl.DataFrame, list[Job]]:
+    """Every (task, selector, mode) with its transcripts and texts; tasks with one label only have
+    no score."""
+    frame, texts = items_by_selector(run_dir)
+    selectors = sorted({sel for (_, sel) in texts})
+    jobs = []
+    for task in frame["task"].unique().sort():
+        rows = frame.filter(pl.col("task") == task).to_dicts()
+        if len({r["label"] for r in rows}) < 2:
+            print(f"{task}: one label only, not scored", flush=True)
+            continue
+        jobs += jobs_of_task(task, rows, (selectors, texts))
+    return frame, jobs
+
+
+def jobs_of_task(task: str, rows: list[dict], selected: tuple[list[str], dict]) -> list[Job]:
+    selectors, texts = selected
+    jobs = []
+    for sel in selectors:
+        have = [r for r in rows if (r["case_id"], sel) in texts]
+        if len(have) >= MIN_TRANSCRIPTS:
+            jobs += [Job(task, sel, mode, have, [texts[(r["case_id"], sel)][i] for r in have])
+                     for mode, i in (("explanation", 0), ("token", 1))]
+    return jobs
+
+
+def llm_calls(jobs: Sequence[Job], setup: Setup) -> list[Call]:
+    """Language model readers run on the explanations only; the token control runs with the
+    trained text model and the keyword rule."""
+    return [Call(m, readers.SYSTEM, readers.prompt(setup.questions[j.task], texts),
+                 yes_no=setup.questions[j.task].yes_no)
+            for j in jobs if j.mode == "explanation" for texts in j.items for m in setup.readers]
+
+
+def warm(run_dir: Path, setup: Setup) -> None:
+    """Fill the reply cache of the readers of `setup`, e.g. one reader while another waits."""
+    cached_ask(llm_calls(jobs_of(run_dir)[1], setup), run_dir / "llm_cache.jsonl", setup.api)
+
+
+def bootstrap(scored: Scored, metric: Callable) -> tuple[float, float]:
     rng = np.random.default_rng(0)
-    names = np.unique(groups)
-    index = {g: np.flatnonzero(groups == g) for g in names}
+    index = {g: np.flatnonzero(scored.groups == g) for g in np.unique(scored.groups)}
+    names = list(index)
     vals = []
     for _ in range(N_BOOT):
         pick = np.concatenate([index[g] for g in rng.choice(names, len(names))])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a resample with one class has no AUROC
             try:
-                v = metric(y[pick], s[pick])
+                v = metric(scored.y[pick], scored.s[pick])
             except ValueError:
                 continue
         if np.isfinite(v):
@@ -91,154 +151,100 @@ def bootstrap(y: np.ndarray, s: np.ndarray, groups: np.ndarray, metric) -> tuple
     return float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5))
 
 
-def ssc_similarity() -> dict[str, dict[str, float]]:
-    """Judged similarity (0-10) of every pair of SSC constraints (scripts/ssc_similarity.py)."""
-    return json.loads((DATA / "ssc_similarity.json").read_text())
-
-
-def similarity(y: np.ndarray, s: np.ndarray) -> float:
-    """SSC score of Cywinski et al. (2025): mean similarity of the pick to the true constraint,
-    0 to 1; no pick scores 0."""
-    table = ssc_similarity()
-    return float(np.mean([table[a][b] / 10 if b else 0.0 for a, b in zip(y, s, strict=True)]))
-
-
-def metric_of(task: str):
+def metric_of(question: Question) -> tuple[Callable, str]:
     from sklearn.metrics import accuracy_score, roc_auc_score
 
-    q = readers.question_of(task)
-    if q.positive is not None:
-        return (lambda y, s: roc_auc_score(y == q.positive, s.astype(float))), "auroc"
-    if task == "ssc":
-        return similarity, "similarity"
+    if question.yes_no:
+        return (lambda y, s: roc_auc_score(y == question.positive, s.astype(float))), "auroc"
     return (lambda y, s: accuracy_score(y, s)), "accuracy"
 
 
-def chance_of(task: str, labels: list[str]) -> float:
-    q = readers.question_of(task)
-    if q.positive is not None:
-        return 0.5
-    if task == "ssc":  # a uniform random pick
-        table = ssc_similarity()
-        return float(np.mean([v / 10 for row in table.values() for v in row.values()]))
-    return 1 / len(q.options)
+def score(question: Question, rows: Sequence[dict], values: Sequence) -> dict:
+    """Score with its interval; a missing language model reply is neutral (log-odds 0) or wrong."""
+    metric, name = metric_of(question)
+    fill = 0.0 if question.yes_no else ""
+    s = np.asarray([fill if v is None else v for v in values],
+                   dtype=float if question.yes_no else object)
+    scored = Scored(np.asarray([r["label"] for r in rows], dtype=object), s,
+                    np.asarray([r["group"] for r in rows], dtype=object))
+    lo, hi = bootstrap(scored, metric)
+    chance = 0.5 if question.yes_no else 1 / len(question.options)
+    return {"metric": name, "value": float(metric(scored.y, scored.s)), "lo": lo, "hi": hi,
+            "n": len(rows), "missing": sum(v is None for v in values), "chance": chance}
 
 
-def score(task: str, rows: list[dict], values: list, reader: str) -> dict:
-    metric, name = metric_of(task)
-    y = np.asarray([r["label"] for r in rows], dtype=object)
-    g = np.asarray([r["group"] for r in rows], dtype=object)
-    q = readers.question_of(task)
-    if q.positive is not None:
-        # a missing language model reply is neutral: log-odds 0 (the trained model never misses)
-        s = np.asarray([0.0 if v is None else v for v in values], dtype=float)
-    else:
-        s = np.asarray(["" if v is None else v for v in values], dtype=object)
-    value = float(metric(y, s))
-    lo, hi = bootstrap(y, s, g, metric)
-    return {"reader": reader, "metric": name, "value": value, "lo": lo, "hi": hi,
-            "n": len(rows), "missing": sum(v is None for v in values),
-            "chance": chance_of(task, list(y))}
+def score_job(job: Job, replies: dict[str, list], setup: Setup) -> list[dict]:
+    """Rows of one job: each language model reader (explanations only), the trained text model,
+    and the keyword rule for multiple choice with named options."""
+    question = setup.questions[job.task]
+    base = {"task": job.task, "selector": job.selector, "mode": job.mode}
+    out = [base | {"reader": name} | score(question, job.rows, values)
+           for name, values in replies.items()]
+    data = TextSet(["\n".join(x) for x in job.items], [r["label"] for r in job.rows],
+                   [r["group"] for r in job.rows])
+    out.append(base | {"reader": "trained text model"} |
+               score(question, job.rows, readers.trained(data, question.positive)))
+    if not question.yes_no and not question.numbered:
+        out.append(base | {"reader": "keyword"} | score(
+            question, job.rows, [readers.keyword(x, question.options) for x in job.items]))
+    return out
 
 
-def probe(root: Path, frame: pl.DataFrame) -> list[dict]:
+def replies_by_job(jobs: Sequence[Job], setup: Setup, cache: Path) -> list[dict[str, list]]:
+    """Per job, the parsed replies of each language model reader (empty for token jobs)."""
+    flat = iter(cached_ask(llm_calls(jobs, setup), cache, setup.api))
+    names = [m.split("/")[-1] for m in setup.readers]
+    out = []
+    for job in jobs:
+        per: dict[str, list] = defaultdict(list)
+        if job.mode == "explanation":
+            for _ in job.items:
+                for name in names:
+                    per[name].append(readers.parse(setup.questions[job.task], next(flat)))
+        out.append(per)
+    return out
+
+
+def score_all(run_dir: Path, setup: Setup) -> pl.DataFrame:
+    frame, jobs = jobs_of(run_dir)
+    replies = replies_by_job(jobs, setup, run_dir / "llm_cache.jsonl")
+    rows = [row for job, rep in zip(jobs, replies, strict=True)
+            for row in score_job(job, rep, setup)]
+    return pl.DataFrame(rows + probe(run_dir, frame, setup))
+
+
+def probe(run_dir: Path, frame: pl.DataFrame, setup: Setup) -> list[dict]:
     """Logistic regression on the activation of the last token before the answer."""
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import StratifiedGroupKFold
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    acts = (pl.read_parquet(root / "activations.parquet", columns=["case_id", "uses", "activation"])
+    acts = (pl.read_parquet(run_dir / "activations.parquet",
+                            columns=["case_id", "uses", "activation"])
             .filter(pl.col("uses").list.contains("template_end@1")))
     data = frame.join(acts.select("case_id", "activation"), on="case_id")
     out = []
     for task in data["task"].unique().sort():
         part = data.filter(pl.col("task") == task)
-        if part["label"].n_unique() < 2:  # one class: no score exists
+        if part["label"].n_unique() < 2:
             continue
-        x = np.asarray(part["activation"].to_list(), dtype=np.float32)
-        y = np.asarray(part["label"].to_list(), dtype=object)
-        groups = np.asarray(part["group"].to_list(), dtype=object)
-        binary = readers.question_of(task).positive is not None
-        pred = np.empty(len(y), dtype=object)
-        folds = StratifiedGroupKFold(n_splits=min(5, len(set(groups))), shuffle=True,
-                                     random_state=0)
-        for train, test in folds.split(x, y, groups):
-            model = make_pipeline(StandardScaler(), LogisticRegression(C=0.1, max_iter=2000))
-            model.fit(x[train], y[train])
-            if binary:
-                pos = list(model.classes_).index(readers.question_of(task).positive)
-                pred[test] = model.predict_proba(x[test])[:, pos]
-            else:
-                pred[test] = model.predict(x[test])
-        rows = part.select("label", "group").to_dicts()
+        question = setup.questions[task]
+        pred = probe_predictions(part, question.positive)
         out.append({"task": task, "selector": "template_end@1", "mode": "activation",
-                    **score(task, rows, list(pred), "linear model")})
+                    "reader": "linear model"} | score(question, part.to_dicts(), pred))
     return out
 
 
-def jobs_of(root: Path) -> tuple[pl.DataFrame, list]:
-    """Per task, selector and mode: the transcripts and the texts the readers receive."""
-    frame, texts = items_by_selector(root)
-    by_task = {t: frame.filter(pl.col("task") == t).to_dicts() for t in frame["task"].unique()}
-    selectors = sorted({sel for (_, sel) in texts})
-    jobs = []  # (task, selector, mode, rows, items)
-    for task, rows in by_task.items():
-        if len({r["label"] for r in rows}) < 2:  # one class: no score exists
-            print(f"{task}: one label only, not scored", flush=True)
-            continue
-        for sel in selectors:
-            have = [r for r in rows if (r["case_id"], sel) in texts]
-            if len(have) < 20:
-                continue
-            for mode, i in (("explanation", 0), ("token", 1)):
-                jobs.append((task, sel, mode, have, [texts[(r["case_id"], sel)][i] for r in have]))
-    return frame, jobs
+def probe_predictions(part: pl.DataFrame, positive: str | None) -> list:
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedGroupKFold
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
 
-
-def binary(task: str) -> bool:
-    return readers.question_of(task).positive is not None
-
-
-def llm_calls(jobs: list, models: list[str]) -> list[Call]:
-    """Language model readers run on the explanations only (throughput); the token control
-    runs with the trained text model and the keyword rule. For two labels the reader
-    answers yes or no and its reply is P(yes) from the token probabilities; otherwise it
-    names one option."""
-    return [Call(m, readers.SYSTEM, readers.prompt(task, items[j], binary(task)),
-                 yes_no=binary(task))
-            for task, _, mode, _, items in jobs if mode == "explanation"
-            for j in range(len(items)) for m in models]
-
-
-def warm(root: Path, models: list[str]) -> None:
-    """Fill the reply cache of `models`, e.g. one group of readers while another waits."""
-    cached_ask(llm_calls(jobs_of(root)[1], models), root / "llm_cache.jsonl")
-
-
-def parse_reply(task: str, reply: str):
-    return readers.parse_p_yes(reply) if binary(task) else readers.parse(task, reply)
-
-
-def score_all(root: Path, models: list[str]) -> pl.DataFrame:
-    frame, jobs = jobs_of(root)
-    replies = iter(cached_ask(llm_calls(jobs, models), root / "llm_cache.jsonl"))
-    names = [m.split("/")[-1] for m in models]
-    out = []
-    for task, sel, mode, rows, items in jobs:
-        base = {"task": task, "selector": sel, "mode": mode}
-        if mode == "explanation":
-            per_model = defaultdict(list)
-            for _ in items:
-                for name in names:
-                    per_model[name].append(parse_reply(task, next(replies)))
-            for name, values in per_model.items():
-                out.append(base | score(task, rows, values, name))
-        docs = ["\n".join(x) for x in items]
-        pred, _ = readers.trained(docs, [r["label"] for r in rows], [r["group"] for r in rows],
-                                  readers.question_of(task).positive)
-        out.append(base | score(task, rows, pred, "trained text model"))
-        if task == "taboo":
-            out.append(base | score(task, rows, [readers.keyword(x) for x in items], "keyword"))
-    out += probe(root, frame)
-    return pl.DataFrame(out)
+    x = np.asarray(part["activation"].to_list(), dtype=np.float32)
+    y = np.asarray(part["label"].to_list(), dtype=object)
+    groups = np.asarray(part["group"].to_list(), dtype=object)
+    pred = np.empty(len(y), dtype=object)
+    folds = StratifiedGroupKFold(n_splits=min(5, len(set(groups))), shuffle=True, random_state=0)
+    for train, test in folds.split(x, y, groups):
+        model = make_pipeline(StandardScaler(), LogisticRegression(C=0.1, max_iter=2000))
+        model.fit(x[train], y[train])
+        pred[test] = (model.predict_proba(x[test])[:, list(model.classes_).index(positive)]
+                      if positive is not None else model.predict(x[test]))
+    return list(pred)

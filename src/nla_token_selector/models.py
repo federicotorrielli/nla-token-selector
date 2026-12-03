@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from nla_token_selector.paths import MODELS as MODEL_DIR
+from nla_token_selector.paths import Paths
 
 
 @dataclass(frozen=True)
@@ -20,10 +20,10 @@ class Template:
 
 @dataclass(frozen=True)
 class EasyNLA:
-    """Where an EasyNLA verbalizer lives (explain_easynla.py): the text-only base, the AV (a LoRA
-    subfolder, or a merged model), and whether its prompt names the source layer."""
+    """Where an EasyNLA verbalizer lives (explain.LensVerbalizer): the text-only base, the AV (a
+    LoRA subfolder, or a merged model), and whether its prompt names the source layer."""
 
-    text_base: str
+    text_base: str  # converted text-only model under Paths.models
     av_repo: str
     av_subfolder: str | None  # LoRA adapter folder; None = the repo is a merged model
     layer: int
@@ -40,8 +40,8 @@ class Model:
     av: str
     template: Template
     liars_tag: str | None = None
-    easynla: EasyNLA | None = None  # set: an EasyNLA verbalizer (explain_easynla.py)
-    text_base: str | None = None  # text-only base for activations, when `base` is multimodal
+    easynla: EasyNLA | None = None  # set: an EasyNLA verbalizer (explain.LensVerbalizer)
+    text_base: str | None = None  # converted text-only base under Paths.models
 
 
 QWEN = Template("<|im_start|>system\n", "<|im_start|>user\n", "<|im_start|>assistant\n",
@@ -49,7 +49,7 @@ QWEN = Template("<|im_start|>system\n", "<|im_start|>user\n", "<|im_start|>assis
 # Qwen3.6 with thinking off: the empty think block opens every answer (part of the template)
 QWEN36 = Template("<|im_start|>system\n", "<|im_start|>user\n",
                   "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>")
-QWEN36_TEXT = str(MODEL_DIR / "qwen3.6-27b-text")  # scripts/qwen36_text.py
+QWEN36_TEXT = "qwen3.6-27b-text"  # under Paths.models, made by scripts/checks.py text convert
 GEMMA = Template(None, "<start_of_turn>user\n", "<start_of_turn>model\n", "<end_of_turn>")
 LLAMA = Template("<|start_header_id|>system<|end_header_id|>\n\n",
                  "<|start_header_id|>user<|end_header_id|>\n\n",
@@ -70,3 +70,8 @@ MODELS = {m.short: m for m in (
           easynla=EasyNLA(QWEN36_TEXT, "ceselder/qwen3.6-27b-nla-av", None, 42, False),
           text_base=QWEN36_TEXT),
 )}
+
+
+def base_path(model: Model, paths: Paths) -> str:
+    """Weights that the model runs with: the converted text-only base if it has one."""
+    return paths.local_model(model.text_base) or model.base

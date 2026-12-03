@@ -3,7 +3,7 @@
 # local reader on <gpus> (e.g. 0 or 1,2 or 0,1,2,3). SERVE_TP sets the GPUs of one copy of the
 # model (default: all of <gpus>); the other GPUs hold more copies (data parallel), because
 # reading is limited by the compute of the prompts.
-source /work/dfm/nla-v2/env.sh
+source /work/dfm/nla-v2/server/env.sh
 V=/work/dfm/nla-v2/.venv-vllm
 gpus=$1; model=$2; port=$3; parser=$4; shift 4
 n=$(echo $gpus | tr ',' '\n' | wc -l); tp=${SERVE_TP:-$n}; dp=$((n / tp))

@@ -1,21 +1,35 @@
-.venv/
+# secrets and server settings: never committed
+*.env
+*.env.old
+.ntfy_topic
+
+# environments and caches
+.venv*/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+.cache/
+.hf_home/
+.gpu_locks/
+unsloth_compiled_cache/
+uv.lock
+
+# editors and private notes
 .DS_Store
 .idea/
 .vscode/
 *.local.md
-uv.lock
-results/
-pilot_local/
-pilot2_local/
-*.parquet
 paper/
-.cache/
 
-# outputs of the pilots (dataset on Hugging Face, scripts/fetch_pilots.py)
+# outputs of the main run, of smoke runs and logs
+main/
+smoke/
+logs/
+results/
+*.parquet
+
+# outputs of the pilots: dataset EvilScript/nla-token-selector-pilots (scripts/main.py fetch)
 pilot/
 pilot2/
 pilot3/
@@ -26,8 +40,13 @@ pilot_sandbagging/
 quirk_check/
 false_facts_check/
 easynla_check/
-logs/
+archive/
+pilot_local/
 pilot_local_extra/
-# inputs from gated datasets (SORRY-Bench, HackAPrompt): in the dataset on Hugging Face
+pilot2_local/
+
+# inputs from gated datasets (SORRY-Bench, HackAPrompt): in the dataset above
+data/main_gated.json
 data/pilot3_harmful.json
 data/pilot3_injection.json
+code_before_git/

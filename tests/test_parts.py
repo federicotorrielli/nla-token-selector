@@ -3,7 +3,7 @@
 import pytest
 
 from nla_token_selector.models import MODELS
-from nla_token_selector.parts import parts, rules, segments
+from nla_token_selector.parts import Segmented, parts, rules, segments
 from nla_token_selector.render import Transcript, render
 
 transformers = pytest.importorskip("transformers")
@@ -64,10 +64,10 @@ def test_k_bounds_and_rules():
     assert p["template_start"] == [0, 1, 2]
     assert p["user_end"] == [8, 9, 10, 11, 12]
     assert p["template_end"] == [13, 14, 15, 16, 17]
-    r = rules(labels, tokens, k=5, seed="c")
+    r = rules(Segmented(labels, tokens), 5, "c")
     assert len(r["even"]) == 5 and all(i >= 18 for i in r["answer_random"])
     assert r["sentence_end"] == [8]
-    assert r == rules(labels, tokens, k=5, seed="c")
+    assert r == rules(Segmented(labels, tokens), 5, "c")
 
 
 def test_gemma_system_with_leading_newlines():
@@ -77,3 +77,14 @@ def test_gemma_system_with_leading_newlines():
     p = parts(segments(r, MODELS["g12"].template), k=50)
     assert text_of(r, p["system_start"]).strip() == system.strip()
     assert text_of(r, p["user_start"]).strip() == USER
+
+
+def test_qwen36_role_tag_lies_before_the_empty_think_block():
+    from nla_token_selector.extract import ROLE_TAG, select
+
+    tok = tokenizer("q36s")
+    sel = select(tok, MODELS["q36s"], Transcript("c", "t", USER, "1"))
+    end = [p for p, u in sel.uses.items() if "template_end@5" in u]
+    tag = [p for p, u in sel.uses.items() if ROLE_TAG in u]
+    assert "".join(sel.tokens[p] for p in end).strip().startswith("<think>")
+    assert len(tag) == 1 and sel.tokens[tag[0]].strip() == "assistant" and tag[0] < min(end)
