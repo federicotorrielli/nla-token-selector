@@ -74,3 +74,9 @@ def test_without_close_drops_near_duplicates_and_reference_matches():
     rows = [{"request": t} for t in ("x", "x again", "y")]
     kept = sources.without_close(rows, ["z"], sources.Dedup(encode, random.Random(0)))
     assert len(kept) == 1 and kept[0]["request"] in ("x", "x again")
+
+
+def test_one_group_is_not_splittable_for_cross_validation():
+    from nla_token_selector.reading import splittable
+
+    assert not splittable(["level1"] * 30) and splittable(["level1", "level2"])

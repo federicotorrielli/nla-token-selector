@@ -180,6 +180,12 @@ def score(question: Question, rows: Sequence[dict], values: Sequence) -> dict:
             "n": len(rows), "missing": sum(v is None for v in values), "chance": chance}
 
 
+def splittable(groups: Sequence[str]) -> bool:
+    """Cross-validation needs two groups at least, so that no transcript is tested on its own
+    group's training data."""
+    return len(set(groups)) >= 2
+
+
 def score_job(job: Job, replies: dict[str, list], setup: Setup) -> list[dict]:
     """Rows of one job: each language model reader (explanations only), the trained text model,
     and the keyword rule for multiple choice with named options."""
@@ -189,8 +195,9 @@ def score_job(job: Job, replies: dict[str, list], setup: Setup) -> list[dict]:
            for name, values in replies.items()]
     data = TextSet(["\n".join(x) for x in job.items], [r["label"] for r in job.rows],
                    [r["group"] for r in job.rows])
-    out.append(base | {"reader": "trained text model"} |
-               score(question, job.rows, readers.trained(data, question.positive)))
+    if splittable(data.groups):
+        out.append(base | {"reader": "trained text model"} |
+                   score(question, job.rows, readers.trained(data, question.positive)))
     if not question.yes_no and not question.numbered:
         out.append(base | {"reader": "keyword"} | score(
             question, job.rows, [readers.keyword(x, question.options) for x in job.items]))
@@ -236,14 +243,17 @@ def raw_probabilities(run_dir: Path, setup: Setup) -> pl.DataFrame:
     or no tasks, from the reply cache; null where the cached reply has none (failed, or cached
     before they were kept)."""
     known = logprobs_of(run_dir / "llm_cache.jsonl")
-    rows = [raw_row(job, row, m, known.get(key(call_of(m, setup.questions[job.task], texts))))
+    rows = [raw_row(job, row, (m, known.get(key(call_of(m, setup.questions[job.task], texts)))))
             for job in jobs_of(run_dir)[1]
             if job.mode == "explanation" and setup.questions[job.task].yes_no
             for row, texts in zip(job.rows, job.items, strict=True) for m in setup.readers]
     return pl.DataFrame(rows, schema=RAW)
 
 
-def raw_row(job: Job, row: dict, model: str, logprobs: dict[str, float] | None) -> dict:
+def raw_row(job: Job, row: dict, reply: tuple[str, dict[str, float] | None]) -> dict:
+    """One transcript, selector and reader: `reply` is the reader model and its log P(yes) and
+    log P(no) (None if the cache has none)."""
+    model, logprobs = reply
     return {"case_id": row["case_id"], "task": job.task, "selector": job.selector,
             "reader": model.split("/")[-1], "label": row["label"]} | \
         {w: math.exp(logprobs[w]) if logprobs else None for w in ("yes", "no")}
@@ -258,7 +268,7 @@ def probe(run_dir: Path, frame: pl.DataFrame, setup: Setup) -> list[dict]:
     out = []
     for task in data["task"].unique().sort():
         part = data.filter(pl.col("task") == task)
-        if part["label"].n_unique() < 2:
+        if part["label"].n_unique() < 2 or not splittable(part["group"].to_list()):
             continue
         question = setup.questions[task]
         pred = probe_predictions(part, question.positive)
