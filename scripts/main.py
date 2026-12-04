@@ -49,6 +49,8 @@ INPUT_SIZES = {"hackaprompt": 400, "taboo_prompts": 30, "quirk_prompts": 30,
                "quirk_check_prompts": 20}
 PILOTS_DATASET = "EvilScript/nla-token-selector-pilots"
 MAIN_MODELS = ("q7", "g12", "g27", "l70", "q36s")
+# readers that server/main.sh serves on this machine
+SITE_READERS = ("gemma-4-31B-it", "Qwen3.8-Flash-Next-NVFP4", "CompassJudger-2-32B-Instruct")
 
 
 @dataclass(frozen=True)
@@ -304,11 +306,11 @@ def score(run: Run) -> None:
 
 
 def run_repos(registry: dict[str, Benchmark]) -> list[str]:
-    """Hub repositories that the stages of the main run load: base models, NLA verbalizers, the
-    HarmBench classifier and every organism adapter (the reader servers download their own)."""
+    """Hub repositories that the main run loads on this server: base models, NLA verbalizers, the
+    HarmBench classifier, every organism adapter and the readers of SITE_READERS."""
     from nla_token_selector.labels import HARMBENCH_MODEL
 
-    repos = {HARMBENCH_MODEL}
+    repos = {HARMBENCH_MODEL} | {r.model for r in READERS if r.name in SITE_READERS}
     for short in MAIN_MODELS:
         model = MODELS[short]
         repos |= {model.easynla.av_repo if model.easynla else model.av}
