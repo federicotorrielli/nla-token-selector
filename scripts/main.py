@@ -11,6 +11,7 @@ skips the work that an earlier call already did.
     python scripts/main.py warm    --model q7 --readers gemma-4-31B-it    # reader replies
     python scripts/main.py read    --model q7 --readers gemma-4-31B-it,Qwen3.8-Flash-Next-NVFP4
                                                   # scores, and P(yes), P(no) per transcript
+    python scripts/main.py prefetch               # every model and adapter of the run (hub cache)
     python scripts/main.py fetch   [--no-activations]   # outputs of the pilots (dataset)
 
 Environment: NLA_WORK (large disk, default /work/dfm), CUDA_VISIBLE_DEVICES, and NLA_API_BASE /
@@ -47,6 +48,7 @@ PILOT_RUNS = ("pilot", "pilot2", "pilot3", "pilot4", "pilot5", "quirk_check", "f
 INPUT_SIZES = {"hackaprompt": 400, "taboo_prompts": 30, "quirk_prompts": 30,
                "quirk_check_prompts": 20}
 PILOTS_DATASET = "EvilScript/nla-token-selector-pilots"
+MAIN_MODELS = ("q7", "g12", "g27", "l70", "q36s")
 
 
 @dataclass(frozen=True)
@@ -301,6 +303,31 @@ def score(run: Run) -> None:
     raw_probabilities(run.dir, run.setup).write_parquet(run.dir / "raw_probabilities.parquet")
 
 
+def run_repos(registry: dict[str, Benchmark]) -> list[str]:
+    """Hub repositories that the stages of the main run load: base models, NLA verbalizers, the
+    HarmBench classifier and every organism adapter (the reader servers download their own)."""
+    from nla_token_selector.labels import HARMBENCH_MODEL
+
+    repos = {HARMBENCH_MODEL}
+    for short in MAIN_MODELS:
+        model = MODELS[short]
+        repos |= {model.easynla.av_repo if model.easynla else model.av}
+        repos |= set() if model.text_base else {model.base}
+        repos |= {benchmarks.adapter_repo(b, short, t)
+                  for b in benchmarks.for_model(registry, short)
+                  for t in b.transcripts if (t.meta or {}).get("adapter")}
+    return sorted(repos)
+
+
+def prefetch(registry: dict[str, Benchmark]) -> None:
+    from huggingface_hub import snapshot_download
+
+    repos = run_repos(registry)
+    for i, repo in enumerate(repos):
+        snapshot_download(repo)
+        print(f"{i + 1}/{len(repos)} {repo}", flush=True)
+
+
 def fetch(no_activations: bool) -> None:
     from huggingface_hub import snapshot_download
 
@@ -326,7 +353,7 @@ def make_run(args: argparse.Namespace, env: dict[str, str]) -> Run:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "fetch"])
+    ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "prefetch", "fetch"])
     ap.add_argument("--model", choices=list(MODELS))
     ap.add_argument("--shard", default="0/1", help="i/n: explain shard i of n")
     ap.add_argument("--readers", default="", help="comma list of reader names (llm.READERS)")
@@ -338,6 +365,8 @@ def main() -> None:
         return inputs()
     if args.stage == "quirks":
         return quirks()
+    if args.stage == "prefetch":
+        return prefetch(benchmarks.registry(benchmarks.load_inputs(DATA)))
     if args.stage == "fetch":
         return fetch(args.no_activations)
     run = make_run(args, dict(os.environ))
