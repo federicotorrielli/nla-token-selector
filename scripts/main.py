@@ -319,13 +319,20 @@ def run_repos(registry: dict[str, Benchmark]) -> list[str]:
     return sorted(repos)
 
 
+PARALLEL_REPOS = 24  # one download slows to a few MB/s after some seconds; parallel ones add up
+
+
 def prefetch(registry: dict[str, Benchmark]) -> None:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     from huggingface_hub import snapshot_download
 
     repos = run_repos(registry)
-    for i, repo in enumerate(repos):
-        snapshot_download(repo)
-        print(f"{i + 1}/{len(repos)} {repo}", flush=True)
+    with ThreadPoolExecutor(PARALLEL_REPOS) as pool:
+        jobs = {pool.submit(snapshot_download, repo): repo for repo in repos}
+        for i, done in enumerate(as_completed(jobs)):
+            done.result()
+            print(f"{i + 1}/{len(repos)} {jobs[done]}", flush=True)
 
 
 def fetch(no_activations: bool) -> None:
