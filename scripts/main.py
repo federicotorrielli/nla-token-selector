@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import random
+import sys
 import time
 import zlib
 from collections import Counter, defaultdict
@@ -44,6 +45,8 @@ SEED = 0
 MAX_LORAS = {"l70": 2}  # Llama-3.3-70B on two GPUs has no KV cache left with 8 rank-128 LoRAs
 KEY = ["case_id", "position"]
 CHUNK = 4096  # explanations per part file: a stop loses one chunk at most
+CHUNKS_PER_CALL = 4  # a fresh process every 4 chunks: the vllm-lens process grew ~15 GB per chunk
+MORE = 75  # exit code of an explain call that left work for the next call (EX_TEMPFAIL)
 PILOT_RUNS = ("pilot", "pilot2", "pilot3", "pilot4", "pilot5", "quirk_check", "false_facts_check")
 INPUT_SIZES = {"hackaprompt": 400, "taboo_prompts": 30, "quirk_prompts": 30,
                "quirk_check_prompts": 20}
@@ -277,19 +280,24 @@ def explain_chunk(nla, part, out: Path) -> None:
                                                                dtype=pl.String)).write_parquet(out)
 
 
-def explain(run: Run) -> None:
-    """Explanations of the activations not explained yet, one part file per chunk; a call with
-    nothing left merges the parts into explanations.parquet."""
+def explain(run: Run) -> int | None:
+    """Explanations of at most CHUNKS_PER_CALL chunks not explained yet, one part file per chunk.
+    Returns MORE when work is left; a call with nothing left merges the parts into
+    explanations.parquet."""
     todo = unexplained(run)
     parts = run.dir / "explain_parts"
     parts.mkdir(exist_ok=True)
-    if todo.height:
+    now = todo.head(CHUNK * CHUNKS_PER_CALL)
+    if now.height:
         nla = verbalizer(run)
-        for i in range(0, todo.height, CHUNK):
+        for i in range(0, now.height, CHUNK):
             name = f"{run.shard.index}of{run.shard.count}_{time.time_ns()}.parquet"
-            explain_chunk(nla, todo.slice(i, CHUNK), parts / name)
-            print(f"{min(i + CHUNK, todo.height)}/{todo.height}", flush=True)
+            explain_chunk(nla, now.slice(i, CHUNK), parts / name)
+            print(f"{min(i + CHUNK, now.height)}/{todo.height}", flush=True)
+    if todo.height > now.height:
+        return MORE
     explained(run).write_parquet(run.dir / "explanations.parquet")
+    return None
 
 
 def warm(run: Run) -> None:
@@ -360,7 +368,7 @@ def make_run(args: argparse.Namespace, env: dict[str, str]) -> Run:
                Shard(*(int(x) for x in args.shard.split("/"))), Path(args.root), args.limit)
 
 
-def main() -> None:
+def main() -> int | None:
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "prefetch", "fetch"])
     ap.add_argument("--model", choices=list(MODELS))
@@ -380,8 +388,8 @@ def main() -> None:
         return fetch(args.no_activations)
     run = make_run(args, dict(os.environ))
     run.dir.mkdir(parents=True, exist_ok=True)
-    STAGES[args.stage](run)
+    return STAGES[args.stage](run)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
