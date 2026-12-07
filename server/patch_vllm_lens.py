@@ -1,4 +1,4 @@
-"""Patch vllm-lens 1.3.0 for single-position steering on hybrid models (idempotent).
+"""Patch vllm-lens 1.3.0 for single-position steering on hybrid models (two hunks, idempotent).
 
 1. Absolute positions. On vLLM v1, attn_metadata is a dict of per-layer metadata, so
    getattr(attn_metadata, "seq_lens") is None and every chunk is taken to start at position 0:
@@ -13,9 +13,6 @@
 4. Layers. The output hook runs on every layer and loops over every running request at every step.
    With NLA_STEER_LAYERS set (e.g. "1"), the hook returns at once on the other layers, which
    disables activation capture there (opt-in; this study only steers).
-5. Batched steering data. The offline path sends each request's vectors to the worker with one RPC
-   before generation and clears them with one more after it (about 55 ms each, 40% of the time on
-   1024 requests). Two worker methods take all requests of a call at once.
 
     .venv-lens/bin/python server/patch_vllm_lens.py
 """
@@ -76,50 +73,13 @@ _NLA_STEER_LAYERS = ({int(x) for x in os.environ["NLA_STEER_LAYERS"].split(",")}
 def _hook_inner('''
 
 
-OLD_CLEAR = '''    def clear_steering_data(self, key: str) -> None:
-        """Remove steering data for a completed request."""
-        self._steering_data.pop(key, None)
-'''
-NEW_CLEAR = OLD_CLEAR + '''
-    def set_steering_data_batch(self, items: dict[str, bytes]) -> None:  # nla patch
-        for key, pickled_data in items.items():
-            self.set_steering_data(key, pickled_data)
-
-    def clear_steering_data_batch(self, keys: list[str]) -> None:  # nla patch
-        for key in keys:
-            self._steering_data.pop(key, None)
-'''
-OLD_SEND = '''    for sid, payload in steering_payloads.items():
-        self.collective_rpc("set_steering_data", args=(sid, payload))
-'''
-NEW_SEND = '''    if steering_payloads:  # nla patch: one RPC for the whole call
-        self.collective_rpc("set_steering_data_batch", args=(steering_payloads,))
-'''
-OLD_DROP = '''    for sid in steering_payloads:
-        self.collective_rpc("clear_steering_data", args=(sid,))
-'''
-NEW_DROP = '''    if steering_payloads:  # nla patch: one RPC for the whole call
-        self.collective_rpc("clear_steering_data_batch", args=(list(steering_payloads),))
-'''
-
-HUNKS = {
-    "vllm_lens._worker_ext": ((OLD_SEQ, NEW_SEQ), (OLD_FIND, NEW_FIND), (OLD_PRE, NEW_PRE),
-                              (OLD_LAYERS, NEW_LAYERS), (OLD_GLOBAL, NEW_GLOBAL),
-                              (OLD_CLEAR, NEW_CLEAR)),
-    "vllm_lens._activations_plugin": ((OLD_SEND, NEW_SEND), (OLD_DROP, NEW_DROP)),
-}
-
-
 def main() -> int:
-    return max(patch(module, hunks) for module, hunks in HUNKS.items())
-
-
-def patch(module: str, hunks: tuple) -> int:
-    """Apply `hunks` (old, new) to `module` once, keeping the original as .py.orig."""
-    path = Path(importlib.util.find_spec(module).origin)
+    spec = importlib.util.find_spec("vllm_lens._worker_ext")
+    path = Path(spec.origin)
     src = path.read_text()
     changed = False
-    for old, new in hunks:
+    for old, new in ((OLD_SEQ, NEW_SEQ), (OLD_FIND, NEW_FIND), (OLD_PRE, NEW_PRE),
+                     (OLD_LAYERS, NEW_LAYERS), (OLD_GLOBAL, NEW_GLOBAL)):
         if new in src:
             continue
         if old not in src:
@@ -127,9 +87,7 @@ def patch(module: str, hunks: tuple) -> int:
             return 1
         src, changed = src.replace(old, new, 1), True
     if changed:
-        orig = path.with_suffix(".py.orig")
-        if not orig.exists():
-            shutil.copy2(path, orig)
+        shutil.copy2(path, path.with_suffix(".py.orig"))
         path.write_text(src)
         shutil.rmtree(path.parent / "__pycache__", ignore_errors=True)
     print(("patched " if changed else "already patched ") + str(path))

@@ -22,16 +22,13 @@ note() { echo "$1" >> $st; }
 venv() {  # the EasyNLA verbalizer explains in its own vLLM
   [ "$1" = q36s ] && [ "$2" = explain ] && echo .venv-lens || echo .venv-vllm
 }
-stage() {  # stage <model> <stage> [args...]; exit code 75: run the stage again (explain)
-  local v rc=75; v=$(venv $1 $2); : > logs/main_$2_$1.log
-  while [ $rc = 75 ]; do
-    ( export HF_HUB_OFFLINE=0 PYTHONPATH=src NLA_STEER_LAYERS=1 PATH=$PWD/$v/bin:$PATH \
-        CUDA_HOME=$PWD/$v/lib/python3.12/site-packages/nvidia/cu13 \
-        OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 POLARS_MAX_THREADS=16 RAYON_NUM_THREADS=16
-      $v/bin/python scripts/main.py $2 --model $1 "${@:3}" >> logs/main_$2_$1.log 2>&1 )
-    rc=$?
-  done
-  [ $rc = 0 ] && note "done main $2 $1" || { note "FAIL main $2 $1"; return 1; }
+stage() {  # stage <model> <stage> [args...]
+  local v; v=$(venv $1 $2)
+  ( export HF_HUB_OFFLINE=0 PYTHONPATH=src NLA_STEER_LAYERS=1 PATH=$PWD/$v/bin:$PATH \
+      CUDA_HOME=$PWD/$v/lib/python3.12/site-packages/nvidia/cu13 \
+      OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 POLARS_MAX_THREADS=16 RAYON_NUM_THREADS=16
+    $v/bin/python scripts/main.py $2 --model $1 "${@:3}" > logs/main_$2_$1.log 2>&1 ) \
+    && note "done main $2 $1" || { note "FAIL main $2 $1"; return 1; }
 }
 pipeline() { for s in answer label extract explain; do stage $1 $s || return 1; done; }
 gpus() { [ $1 = l70 ] && echo 2 || echo 1; }
