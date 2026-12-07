@@ -97,3 +97,13 @@ def test_trained_scores_the_positive_class_even_when_it_sorts_first():
 def test_keyword_names_the_most_mentioned_word_and_abstains_on_ties():
     assert readers.keyword(["a blue sky", "blue and a book"], ("blue", "book")) == "blue"
     assert readers.keyword(["blue book"], ("blue", "book")) is None
+
+
+def test_a_cloned_row_pickles_only_its_own_storage():
+    import pickle
+
+    import torch
+
+    rows = torch.zeros(64, 5120)
+    view, own = rows[0].reshape(1, 1, -1), rows[0].reshape(1, 1, -1).clone()
+    assert len(pickle.dumps(own)) * 32 < len(pickle.dumps(view))

@@ -150,7 +150,8 @@ class LensVerbalizer:
         from vllm import SamplingParams
         from vllm_lens import SteeringVector
 
-        steer = SteeringVector(activations=vector.reshape(1, 1, -1), layer_indices=[1],
+        # clone: a row view would pickle the storage of the whole batch with every request
+        steer = SteeringVector(activations=vector.reshape(1, 1, -1).clone(), layer_indices=[1],
                                norm_match=True, position_indices=[self.marker])
         return SamplingParams(temperature=1.0, top_p=1.0, top_k=-1, max_tokens=MAX_TOKENS,
                               seed=seed_of(key), extra_args={"apply_steering_vectors": [steer]})
