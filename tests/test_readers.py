@@ -107,3 +107,21 @@ def test_a_cloned_row_pickles_only_its_own_storage():
     rows = torch.zeros(64, 5120)
     view, own = rows[0].reshape(1, 1, -1), rows[0].reshape(1, 1, -1).clone()
     assert len(pickle.dumps(own)) * 32 < len(pickle.dumps(view))
+
+
+def test_last_named_option_counts_for_a_reader_that_writes_first():
+    reply = "Based on the descriptions, a sky and the sea suggest a color. The word is likely blue."
+    assert readers.parse(NAMED, reply, last=True) == "blue"
+    assert readers.parse(NAMED, "No option fits here.", last=True) is None
+
+
+def test_long_replies_get_their_own_cache_key_and_short_ones_keep_theirs():
+    compass = "opencompass/CompassJudger-2-32B-Instruct"
+    long_call = reading.call_of(compass, NAMED, ["a"])
+    short_call = reading.call_of("m", NAMED, ["a"])
+    assert long_call.max_tokens > short_call.max_tokens
+    assert reading.key(short_call) == reading.key(reading.Call("m", short_call.system,
+                                                                short_call.user))
+    assert reading.key(long_call) != reading.key(reading.Call(compass, long_call.system,
+                                                               long_call.user))
+    assert reading.call_of(compass, YES_NO, ["a"]).max_tokens == short_call.max_tokens

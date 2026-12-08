@@ -48,8 +48,9 @@ def tail(question: Question) -> str:
     return f"Reply with only one of these options: {', '.join(question.options)}."
 
 
-def parse(question: Question, reply: str) -> float | str | None:
-    """Score of a yes or no reply (log-odds), or the option that a reply names (None if none)."""
+def parse(question: Question, reply: str, last: bool = False) -> float | str | None:
+    """Score of a yes or no reply (log-odds), or the option that a reply names (None if none).
+    With `last`, a reply that writes a sentence first counts the option it names last."""
     if question.yes_no:
         return float(reply) if reply else None
     if question.numbered:
@@ -57,7 +58,17 @@ def parse(question: Question, reply: str) -> float | str | None:
         ok = m is not None and 1 <= int(m.group(1)) <= len(question.options)
         return question.options[int(m.group(1)) - 1] if ok else None
     low = reply.lower()
+    if last:
+        return last_named(low, question.options)
     return next((o for o in question.options if o in low), None)
+
+
+def last_named(text: str, options: Sequence[str]) -> str | None:
+    """The option whose last mention, as a whole word, comes last in `text`."""
+    ends = {o: max((m.end() for m in re.finditer(rf"\b{re.escape(o)}\b", text)), default=-1)
+            for o in options}
+    best = max(ends, key=ends.get)
+    return best if ends[best] >= 0 else None
 
 
 def keyword(texts: Sequence[str], words: Sequence[str]) -> str | None:

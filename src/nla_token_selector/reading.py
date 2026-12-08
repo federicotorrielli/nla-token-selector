@@ -24,7 +24,7 @@ import numpy as np
 import polars as pl
 
 from nla_token_selector import readers
-from nla_token_selector.llm import Api, Call, Reply, ask_stream
+from nla_token_selector.llm import BY_MODEL, CHOICE_TOKENS, Api, Call, Reply, ask_stream
 from nla_token_selector.readers import Question, TextSet
 from nla_token_selector.render import read as read_transcripts
 
@@ -56,8 +56,10 @@ class Job:
 
 
 def key(call: Call) -> str:
-    # yes or no replies are log-odds since 2026-12-02; earlier P(yes) replies keep their keys
-    tag = "logodds\n" if call.yes_no else ""
+    # yes or no replies are log-odds since 2026-12-02; earlier P(yes) replies keep their keys,
+    # and so do replies with the default length
+    tag = "logodds\n" if call.yes_no else (
+        "" if call.max_tokens == Call.max_tokens else f"tokens{call.max_tokens}\n")
     return hashlib.blake2b(f"{call.model}\n{tag}{call.user}".encode(), digest_size=16).hexdigest()
 
 
@@ -122,8 +124,16 @@ def jobs_of_task(task: str, rows: list[dict], selected: tuple[list[str], dict]) 
     return jobs
 
 
+def writes_first(model: str) -> bool:
+    """Whether reader `model` writes a sentence before its option (unknown models do not)."""
+    reader = BY_MODEL.get(model)
+    return reader is not None and reader.writes_first
+
+
 def call_of(model: str, question: Question, texts: Sequence[str]) -> Call:
-    return Call(model, readers.SYSTEM, readers.prompt(question, texts), yes_no=question.yes_no)
+    room = not question.yes_no and writes_first(model)
+    return Call(model, readers.SYSTEM, readers.prompt(question, texts), yes_no=question.yes_no,
+                **({"max_tokens": CHOICE_TOKENS} if room else {}))
 
 
 def llm_calls(jobs: Sequence[Job], setup: Setup) -> list[Call]:
@@ -207,14 +217,14 @@ def score_job(job: Job, replies: dict[str, list], setup: Setup) -> list[dict]:
 def replies_by_job(jobs: Sequence[Job], setup: Setup, cache: Path) -> list[dict[str, list]]:
     """Per job, the parsed replies of each language model reader (empty for token jobs)."""
     flat = iter(cached_ask(llm_calls(jobs, setup), cache, setup.api))
-    names = [m.split("/")[-1] for m in setup.readers]
     out = []
     for job in jobs:
         per: dict[str, list] = defaultdict(list)
         if job.mode == "explanation":
             for _ in job.items:
-                for name in names:
-                    per[name].append(readers.parse(setup.questions[job.task], next(flat)))
+                for m in setup.readers:
+                    per[m.split("/")[-1]].append(readers.parse(
+                        setup.questions[job.task], next(flat), writes_first(m)))
         out.append(per)
     return out
 

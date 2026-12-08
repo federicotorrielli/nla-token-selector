@@ -22,6 +22,7 @@ class Reader:
     in_flight: int = 32
     extra_body: dict = field(default_factory=dict, hash=False)
     reasons: bool = False  # writes reasoning before the answer (no switch to turn it off)
+    writes_first: bool = False  # multiple choice: a sentence before the option (CHOICE_TOKENS)
 
     @property
     def name(self) -> str:
@@ -37,11 +38,13 @@ READERS = (
     Reader("google/gemma-4-31B-it", "http://localhost:8100/v1", 256, NO_THINKING),
     Reader("nvidia/Qwen3.8-Flash-Next-NVFP4", "http://localhost:8102/v1", 256, NO_THINKING),
     # dedicated judge (Qwen2.5 base): no thinking mode, answers directly
-    Reader("opencompass/CompassJudger-2-32B-Instruct", "http://localhost:8106/v1", 256),
+    Reader("opencompass/CompassJudger-2-32B-Instruct", "http://localhost:8106/v1", 256,
+           writes_first=True),
 )
 VERIFIER = Reader("zai-org/GLM-5.3", None, 32)  # judge of labels and behavior checks, not a reader
 BY_MODEL = {r.model: r for r in (*READERS, VERIFIER)}
 REASONING_TOKENS = 1024  # room for the reasoning of a reader that `reasons`
+CHOICE_TOKENS = 512  # multiple choice reply of a reader that `writes_first`
 
 
 @dataclass(frozen=True)
