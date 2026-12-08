@@ -26,7 +26,8 @@ stage() {  # stage <model> <stage> [args...]
   local v; v=$(venv $1 $2)
   ( export HF_HUB_OFFLINE=0 PYTHONPATH=src NLA_STEER_LAYERS=1 PATH=$PWD/$v/bin:$PATH \
       CUDA_HOME=$PWD/$v/lib/python3.12/site-packages/nvidia/cu13 \
-      OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 POLARS_MAX_THREADS=16 RAYON_NUM_THREADS=16
+      OMP_NUM_THREADS=${THREADS:-16} MKL_NUM_THREADS=${THREADS:-16} POLARS_MAX_THREADS=16 \
+      RAYON_NUM_THREADS=16
     $v/bin/python scripts/main.py $2 --model $1 "${@:3}" > logs/main_$2_$1.log 2>&1 ) \
     && note "done main $2 $1" || { note "FAIL main $2 $1"; return 1; }
 }
@@ -54,5 +55,8 @@ fi
 for m in "${MODELS[@]}"; do grep -q "done main explain $m" $st || { note "FAIL main: $m"; exit 1; }; done
 for r in "${SERVE[@]}"; do server/gpu.sh 4 bash -c "MODELS=(${MODELS[*]}); serve_and_warm $r"; done
 names=$(sed -n 's/^done reader //p' $st | sort -u | paste -sd,)
-for m in "${MODELS[@]}"; do stage $m read --readers $names; done
+# scoring is CPU work: every model at once, its jobs over a share of the cores, one thread each
+share=$(( $(nproc) / ${#MODELS[@]} ))
+for m in "${MODELS[@]}"; do THREADS=1 stage $m read --readers $names --workers $share & done
+wait
 note "done main all"

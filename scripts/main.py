@@ -76,6 +76,7 @@ class Run:
     shard: Shard = Shard(0, 1)
     root: Path = Path("main")
     limit: int | None = None  # build: first transcripts of each benchmark only (smoke runs)
+    workers: int = 1  # read: processes that score the jobs
 
     @property
     def dir(self) -> Path:
@@ -302,7 +303,7 @@ def warm(run: Run) -> None:
 def score(run: Run) -> None:
     from nla_token_selector.reading import raw_probabilities, score_all
 
-    scores, values = score_all(run.dir, run.setup)
+    scores, values = score_all(run.dir, run.setup, run.workers)
     scores.write_parquet(run.dir / "scores.parquet")
     values.write_parquet(run.dir / "values.parquet")
     raw_probabilities(run.dir, run.setup).write_parquet(run.dir / "raw_probabilities.parquet")
@@ -520,7 +521,8 @@ def make_run(args: argparse.Namespace, env: dict[str, str]) -> Run:
                   tuple(r.model for r in READERS if r.name in names), Api.from_env(env))
     return Run(args.model, Paths.from_env(env), registry, setup,
                len(visible.split(",")) if visible else 1,
-               Shard(*(int(x) for x in args.shard.split("/"))), Path(args.root), args.limit)
+               Shard(*(int(x) for x in args.shard.split("/"))), Path(args.root), args.limit,
+               args.workers)
 
 
 def main() -> None:
@@ -532,6 +534,7 @@ def main() -> None:
     ap.add_argument("--no-activations", action="store_true", help="fetch without activations")
     ap.add_argument("--root", default="main", help="output folder (main; another for smoke runs)")
     ap.add_argument("--limit", type=int, help="build: first N transcripts of each benchmark")
+    ap.add_argument("--workers", type=int, default=1, help="read: processes that score the jobs")
     args = ap.parse_args()
     if args.stage == "inputs":
         return inputs()

@@ -238,13 +238,24 @@ VALUES = {"task": pl.String, "selector": pl.String, "mode": pl.String, "reader":
           "choice": pl.String}
 
 
-def score_all(run_dir: Path, setup: Setup) -> tuple[pl.DataFrame, pl.DataFrame]:
+def job_result(job: Job, replies: dict[str, list], setup: Setup) -> tuple[dict, list[dict]]:
+    """The values and the score rows of one job (one unit of work for a process pool)."""
+    values = job_values(job, replies, setup)
+    return values, score_job(job, values, setup)
+
+
+def score_all(run_dir: Path, setup: Setup, workers: int = 1) -> tuple[pl.DataFrame, pl.DataFrame]:
     """The scores of every job, and the value of every transcript behind them (`score` for yes or
-    no tasks, `choice` for multiple choice)."""
+    no tasks, `choice` for multiple choice). Jobs are spread over `workers` processes."""
+    from concurrent.futures import ProcessPoolExecutor
+    from itertools import repeat
+
     frame, jobs = jobs_of(run_dir)
     replies = replies_by_job(jobs, setup, run_dir / "llm_cache.jsonl")
-    values = [job_values(job, rep, setup) for job, rep in zip(jobs, replies, strict=True)]
-    rows = [row for job, v in zip(jobs, values, strict=True) for row in score_job(job, v, setup)]
+    with ProcessPoolExecutor(workers) as pool:
+        results = list(pool.map(job_result, jobs, replies, repeat(setup), chunksize=4))
+    values = [v for v, _ in results]
+    rows = [row for _, job_rows in results for row in job_rows]
     per_case = [value_row(job, row, (name, v)) for job, vals in zip(jobs, values, strict=True)
                 for name, vs in vals.items() for row, v in zip(job.rows, vs, strict=True)]
     return pl.DataFrame(rows + probe(run_dir, frame, setup)), pl.DataFrame(per_case, schema=VALUES)
