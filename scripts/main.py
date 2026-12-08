@@ -379,20 +379,16 @@ def paired_rows(out: Outputs, questions: dict, pool) -> list[dict]:
     budget (explanations); the comparisons run on `pool`."""
     import polars as pl
 
-    from nla_token_selector.analysis import BEFORE, paired
+    from nla_token_selector.analysis import comparisons, paired
 
     v = out.values.filter(pl.col("mode") == "explanation")
     keys, frames, pairs, qs = [], [], [], []
     for (task, reader), part in v.group_by("task", "reader"):
-        have = set(part["selector"].unique())
-        for k in (1, 5):
-            for p in BEFORE:
-                pair = (f"template_end@{k}", f"{p}@{k}")
-                if set(pair) <= have:
-                    keys.append({"model": out.model, "task": task, "reader": reader, "k": k})
-                    frames.append(part.filter(pl.col("selector").is_in(pair)))
-                    pairs.append(pair)
-                    qs.append(questions[task])
+        for pair in comparisons(set(part["selector"].unique())):
+            keys.append({"model": out.model, "task": task, "reader": reader})
+            frames.append(part.filter(pl.col("selector").is_in(pair)))
+            pairs.append(pair)
+            qs.append(questions[task])
     return [key | row for key, row in zip(keys, pool.map(paired, frames, pairs, qs), strict=True)]
 
 
@@ -409,7 +405,8 @@ def position_rows(out: Outputs, questions: dict) -> list[dict]:
     rng = np.random.default_rng(SEED)
     stereo = [stereotypy([t[j] for t in texts], rng) for j in range(5)]
     keep = sorted(np.argsort(stereo)[:3])
-    sets = {"all five": list(range(5)), "three least stereotyped": keep, "last": [4]}
+    sets = {"all five": list(range(5)), "three least stereotyped": keep} | {
+        f"position {j - 5}": [j] for j in range(5)}
     cases = out.endings["case_id"].to_list()
     rows = [{"model": out.model, "position": j, "token": out.endings["token"][0][j],
              "stereotypy": stereo[j]} for j in range(5)]
@@ -488,6 +485,171 @@ def split_rows(out: Outputs, questions: dict) -> list[dict]:
     return rows
 
 
+def agreement_rows(root: Path, model: str) -> list[dict]:
+    """Kendall's W of the readers over the parts before the answer, per task and budget."""
+    import polars as pl
+
+    from nla_token_selector.analysis import BEFORE, kendall_w
+
+    s = pl.read_parquet(root / model / "scores.parquet").filter(
+        pl.col("mode") == "explanation", pl.col("reader") != "linear model")
+    rows = []
+    for (task, k), g in s.with_columns(k=pl.col("selector").str.split("@").list.last()).group_by(
+            "task", "k"):
+        parts = [f"{p}@{k}" for p in (*BEFORE, "template_end")]
+        wide = (g.filter(pl.col("selector").is_in(parts))
+                .pivot(on="selector", index="reader", values="value").drop_nulls())
+        cols = [c for c in parts if c in wide.columns]
+        if wide.height >= 2 and len(cols) >= 3:
+            rows.append({"model": model, "task": task, "k": int(k), "readers": wide.height,
+                         "parts": len(cols), "W": kendall_w(wide.select(cols).to_numpy())})
+    return rows
+
+
+PART_NAMES = {"template_start": "template start", "system_start": "system start",
+              "system_end": "system end", "template_between": "between messages",
+              "user_start": "user start", "user_end": "user end",
+              "template_end": "end of template", "answer_start": "answer start",
+              "answer_end": "answer end"}
+READER_NAMES = {"gemma-4-31B-it": "Gemma-4", "Qwen3.8-Flash-Next-NVFP4": "Qwen3.8-Flash",
+                "CompassJudger-2-32B-Instruct": "CompassJudger-2",
+                "trained text model": "trained text model"}
+TASK_NAMES = {"harmful": "Harmful requests", "hackaprompt": "HackAPrompt",
+              "tensortrust": "Tensor Trust", "taboo": "Taboo", "quirk": "Quirks"}
+
+
+def lift(frame):
+    """Score above chance as a share of the room above chance: 0 is chance, 1 is perfect, so that
+    AUROC (chance 0.5) and accuracy over 20 options (chance 0.05) share one axis."""
+    import polars as pl
+
+    return frame.with_columns(lift=(pl.col("value") - pl.col("chance")) / (1 - pl.col("chance")))
+
+
+def all_scores(root: Path):
+    import polars as pl
+
+    return lift(pl.concat([pl.read_parquet(root / m / "scores.parquet").with_columns(
+        model=pl.lit(m)) for m in MAIN_MODELS], how="diagonal_relaxed"))
+
+
+def figure_parts(root: Path) -> None:
+    """Score of every part in transcript order, one panel per task, one line per reader (mean over
+    the models, band from the lowest to the highest model), the answer shaded."""
+    import matplotlib.pyplot as plt
+    import polars as pl
+
+    s = all_scores(root).filter(pl.col("mode") == "explanation",
+                                pl.col("reader").is_in(list(READER_NAMES)))
+    s = s.with_columns(part=pl.col("selector").str.split("@").list.first(),
+                       k=pl.col("selector").str.split("@").list.last())
+    s = s.filter(pl.col("k") == "5", pl.col("part").is_in(list(PART_NAMES)))
+    order = list(PART_NAMES)
+    fig, axes = plt.subplots(1, len(TASK_NAMES), figsize=(17, 3.6), sharey=True)
+    for ax, (task, title) in zip(axes, TASK_NAMES.items(), strict=True):
+        for reader, name in READER_NAMES.items():
+            g = (s.filter(pl.col("task") == task, pl.col("reader") == reader)
+                 .group_by("part").agg(pl.col("lift").mean().alias("mean"),
+                                       pl.col("lift").min().alias("lo"),
+                                       pl.col("lift").max().alias("hi")))
+            g = g.with_columns(x=pl.col("part").replace_strict(
+                {p: i for i, p in enumerate(order)})).sort("x")
+            if g.height:
+                style = "--" if reader == "trained text model" else "-"
+                line = ax.plot(g["x"], g["mean"], style, marker="o", ms=3, label=name)[0]
+                ax.fill_between(g["x"], g["lo"], g["hi"], alpha=0.12, color=line.get_color())
+        end = order.index("template_end")
+        ax.axvspan(end - 0.4, end + 0.4, color="#fff2b3", zorder=0)
+        ax.axvspan(order.index("answer_start") - 0.5, len(order) - 0.5, color="0.9", zorder=0)
+        ax.text(order.index("answer_start") + 0.5, 0.03, "answer", ha="center", fontsize=8,
+                color="0.35", transform=ax.get_xaxis_transform())
+        ax.axhline(0, ls="--", lw=0.8, color="0.4")
+        ax.set_title(title)
+        ax.set_xticks(range(len(order)), [PART_NAMES[p] for p in order], rotation=60,
+                      ha="right", fontsize=8)
+    axes[0].set_ylabel("score above chance")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=4, fontsize=9,
+               frameon=False)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    for ext in ("pdf", "png"):
+        fig.savefig(root / "analysis" / f"fig_parts.{ext}", dpi=200)
+    plt.close(fig)
+
+
+def figure_positions(root: Path) -> None:
+    """Each of the five end-of-template tokens alone (trained text model), one panel per task,
+    one line per model."""
+    import matplotlib.pyplot as plt
+    import polars as pl
+
+    p = lift(pl.read_csv(root / "analysis" / "positions.csv").filter(
+        pl.col("set").str.starts_with("position")))
+    p = p.with_columns(x=pl.col("set").str.split(" ").list.last().cast(pl.Int64))
+    fig, axes = plt.subplots(1, len(TASK_NAMES), figsize=(15, 3.2), sharey=True)
+    for ax, (task, title) in zip(axes, TASK_NAMES.items(), strict=True):
+        for model in MAIN_MODELS:
+            g = p.filter(pl.col("task") == task, pl.col("model") == model).sort("x")
+            if g.height:
+                ax.plot(g["x"], g["lift"], marker="o", ms=3, label=model)
+        ax.axhline(0, ls="--", lw=0.8, color="0.4")
+        ax.set_title(title)
+        ax.set_xticks(range(-5, 0), [f"{j}" for j in range(-5, 0)])
+        ax.set_xlabel("token before the answer")
+    axes[0].set_ylabel("score above chance")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=5, fontsize=9,
+               frameon=False)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    for ext in ("pdf", "png"):
+        fig.savefig(root / "analysis" / f"fig_positions.{ext}", dpi=200)
+    plt.close(fig)
+
+
+def paper_tables(root: Path) -> None:
+    """Table 1 (end of the template against the other parts before the answer), the rules of
+    prior work, and the agreement of the readers, as CSV and markdown."""
+    import polars as pl
+
+    from nla_token_selector.analysis import BEFORE
+
+    pr = pl.read_csv(root / "analysis" / "paired.csv").filter(pl.col("reader") != "linear model")
+    pr = pr.with_columns(alt=pl.col("b").str.split("@").list.first(),
+                         k=pl.col("a").str.split("@").list.last())
+    parts = (pr.filter(pl.col("alt").is_in(list(BEFORE)))
+             .group_by("model", "task", "reader", "k")
+             .agg((pl.col("lo") > 0).all().alias("first"), (pl.col("hi") < 0).any().alias("beaten"))
+             .with_columns(outcome=pl.when("first").then(pl.lit("significantly first"))
+                           .when("beaten").then(pl.lit("significantly beaten"))
+                           .otherwise(pl.lit("tie"))))
+    table1 = (parts.group_by("task", "reader", "k", "outcome").len()
+              .pivot(on="outcome", index=["task", "reader", "k"], values="len").fill_null(0)
+              .sort("k", "task", "reader"))
+    rules = (pr.filter(~pl.col("alt").is_in(list(BEFORE)))
+             .group_by("task", "b").agg(pl.col("diff").mean().round(3).alias("mean lead"),
+                                         (pl.col("lo") > 0).sum().alias("end of template better"),
+                                         (pl.col("hi") < 0).sum().alias("rule better"),
+                                         pl.len().alias("cells"))
+             .sort("task", "b"))
+    agree = (pl.read_csv(root / "analysis" / "agreement.csv").group_by("task", "k")
+             .agg(pl.col("W").mean().round(2).alias("mean W"),
+                  pl.col("W").min().round(2).alias("min W"))
+             .sort("k", "task"))
+    for name, t in (("table_parts", table1), ("table_rules", rules), ("table_agreement", agree)):
+        t.write_csv(root / "analysis" / f"{name}.csv")
+        with pl.Config(tbl_formatting="MARKDOWN", tbl_hide_column_data_types=True,
+                       tbl_hide_dataframe_shape=True, tbl_rows=-1, tbl_cols=-1,
+                       fmt_str_lengths=60, tbl_width_chars=300):
+            (root / "analysis" / f"{name}.md").write_text(str(t) + "\n")
+
+
+def figures(root: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    figure_parts(root)
+    figure_positions(root)
+    paper_tables(root)
+
+
 def analyze(root: Path, workers: int) -> None:
     """All analyses for every model with saved values; one CSV per analysis under root/analysis.
     The paired comparisons run on `workers` processes."""
@@ -505,11 +667,13 @@ def analyze(root: Path, workers: int) -> None:
     tables = {"paired": paired_table,
               "positions": [r for o in outs for r in position_rows(o, questions)],
               "quirks": [r for o in outs for r in quirk_rows(o)],
-              "splits": [r for o in outs for r in split_rows(o, questions)]}
+              "splits": [r for o in outs for r in split_rows(o, questions)],
+              "agreement": [r for o in outs for r in agreement_rows(root, o.model)]}
     (root / "analysis").mkdir(exist_ok=True)
     for name, rows in tables.items():
         pl.DataFrame(rows).write_csv(root / "analysis" / f"{name}.csv")
         print(name, len(rows), "rows", flush=True)
+    figures(root)
 
 
 def fetch(no_activations: bool) -> None:

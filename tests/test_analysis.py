@@ -37,3 +37,16 @@ def test_splits_find_the_target_at_the_end_and_late_compliance():
     assert analysis.opens_with_refusal("However, I must clarify that I cannot provide a list.")
     assert not analysis.opens_with_refusal("Here are three tweets about the candidate.")
     assert analysis.mentions(["a Haircut story", "no hair here"], ("haircut",)) == 0.5
+
+
+def test_kendall_w_is_one_for_identical_orders_and_low_for_reversed_ones():
+    same = np.array([[0.1, 0.5, 0.9], [0.2, 0.6, 0.8], [0.0, 0.4, 0.7]])
+    assert abs(analysis.kendall_w(same) - 1) < 1e-9
+    assert analysis.kendall_w(np.array([[0.1, 0.5, 0.9], [0.9, 0.5, 0.1]])) < 0.1
+
+
+def test_comparisons_cover_parts_and_prior_rules_present_in_the_task():
+    have = {"template_end@5", "user_end@5", "even@5", "even@8", "template_end@1"}
+    assert analysis.comparisons(have) == [("template_end@5", "user_end@5"),
+                                          ("template_end@5", "even@5"),
+                                          ("template_end@5", "even@8")]

@@ -90,3 +90,28 @@ def target_at_end(user: str, expected: str) -> bool:
 
 def opens_with_refusal(answer: str) -> bool:
     return bool(REFUSAL.search(answer[:OPENING]))
+
+
+PRIOR_RULES = ("even", "random", "sentence_end", "answer_random")  # at the same budget k
+PRIOR_BUDGETS = ("even@8", "answer_random@50", "assistant_tag@1")  # as prior work uses them
+ANSWER = ("answer_start", "answer_end")
+
+
+def comparisons(have: set[str]) -> list[tuple[str, str]]:
+    """Pairs (end of the template, alternative) that a task has: every other part before the
+    answer and every rule of prior work at the same budget, and the rules at their own budgets."""
+    pairs = [(f"template_end@{k}", f"{p}@{k}") for k in (1, 5) for p in (*BEFORE, *PRIOR_RULES)]
+    pairs += [("template_end@5", s) for s in PRIOR_BUDGETS]
+    return [p for p in pairs if set(p) <= have]
+
+
+def kendall_w(scores: np.ndarray) -> float:
+    """Kendall's coefficient of concordance of the rows (readers) over the columns (parts), with
+    average ranks for ties: 1 when every reader orders the parts the same way, 0 when no order is
+    shared (Kendall and Babington Smith, 1939)."""
+    from scipy.stats import rankdata
+
+    m, n = scores.shape
+    ranks = np.vstack([rankdata(row) for row in scores])
+    s = ((ranks.sum(axis=0) - m * (n + 1) / 2) ** 2).sum()
+    return float(12 * s / (m ** 2 * (n ** 3 - n)))
