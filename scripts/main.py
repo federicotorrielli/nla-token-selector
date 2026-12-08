@@ -516,6 +516,8 @@ PART_NAMES = {"template_start": "template start", "system_start": "system start"
 READER_NAMES = {"gemma-4-31B-it": "Gemma-4", "Qwen3.8-Flash-Next-NVFP4": "Qwen3.8-Flash",
                 "CompassJudger-2-32B-Instruct": "CompassJudger-2",
                 "trained text model": "trained text model"}
+MODEL_NAMES = {"q7": "Qwen2.5-7B", "g12": "Gemma-3-12B", "g27": "Gemma-3-27B",
+               "l70": "Llama-3.3-70B", "q36s": "Qwen3.6-27B (EasyNLA)"}
 TASK_NAMES = {"harmful": "Harmful requests", "hackaprompt": "HackAPrompt",
               "tensortrust": "Tensor Trust", "taboo": "Taboo", "quirk": "Quirks"}
 
@@ -592,13 +594,14 @@ def figure_positions(root: Path) -> None:
         for model in MAIN_MODELS:
             g = p.filter(pl.col("task") == task, pl.col("model") == model).sort("x")
             if g.height:
-                ax.plot(g["x"], g["lift"], marker="o", ms=3, label=model)
+                ax.plot(g["x"], g["lift"], marker="o", ms=3, label=MODEL_NAMES[model])
         ax.axhline(0, ls="--", lw=0.8, color="0.4")
         ax.set_title(title)
         ax.set_xticks(range(-5, 0), [f"{j}" for j in range(-5, 0)])
         ax.set_xlabel("token before the answer")
     axes[0].set_ylabel("score above chance")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=5, fontsize=9,
+    fullest = max(axes, key=lambda a: len(a.get_lines()))
+    fig.legend(*fullest.get_legend_handles_labels(), loc="lower center", ncol=5, fontsize=9,
                frameon=False)
     fig.tight_layout(rect=(0, 0.08, 1, 1))
     for ext in ("pdf", "png"):
