@@ -392,9 +392,9 @@ def paired_rows(out: Outputs, questions: dict, pool) -> list[dict]:
     return [key | row for key, row in zip(keys, pool.map(paired, frames, pairs, qs), strict=True)]
 
 
-def position_rows(out: Outputs, questions: dict) -> list[dict]:
+def position_rows(out: Outputs, questions: dict, pool) -> list[dict]:
     """Stereotypy of each end-of-template position, and the trained text model with all five
-    positions, the three least stereotyped, and the last one."""
+    positions, the three least stereotyped, and each position alone (fitted on `pool`)."""
     import numpy as np
 
     from nla_token_selector import readers
@@ -410,17 +410,19 @@ def position_rows(out: Outputs, questions: dict) -> list[dict]:
     cases = out.endings["case_id"].to_list()
     rows = [{"model": out.model, "position": j, "token": out.endings["token"][0][j],
              "stereotypy": stereo[j]} for j in range(5)]
+    keys, datasets, positives = [], [], []
     for task, question in questions.items():
         idx = [i for i, c in enumerate(cases) if out.meta[c].task == task]
-        if not idx:
-            continue
         meta = [out.meta[cases[i]] for i in idx]
-        for name, js in sets.items():
-            data = readers.TextSet(["\n".join(texts[i][j] for j in js) for i in idx],
-                                   [t.label for t in meta], [t.group for t in meta])
-            values = readers.trained(data, question.positive)
-            rows.append({"model": out.model, "task": task, "set": name} | score(
-                question, [{"label": t.label, "group": t.group} for t in meta], values))
+        for name, js in sets.items() if idx else ():
+            keys.append((task, name, meta))
+            datasets.append(readers.TextSet(["\n".join(texts[i][j] for j in js) for i in idx],
+                                            [t.label for t in meta], [t.group for t in meta]))
+            positives.append(question.positive)
+    for (task, name, meta), values in zip(keys, pool.map(readers.trained, datasets, positives),
+                                          strict=True):
+        rows.append({"model": out.model, "task": task, "set": name} | score(
+            questions[task], [{"label": t.label, "group": t.group} for t in meta], values))
     return rows
 
 
@@ -663,12 +665,11 @@ def analyze(root: Path, workers: int) -> None:
     outs = [outputs_of(root, m) for m in MAIN_MODELS if (root / m / "values.parquet").exists()]
     # spawn: Polars, which the comparisons use, can deadlock in a forked child
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        paired_table = [r for o in outs for r in paired_rows(o, questions, pool)]
-    tables = {"paired": paired_table,
-              "positions": [r for o in outs for r in position_rows(o, questions)],
-              "quirks": [r for o in outs for r in quirk_rows(o)],
-              "splits": [r for o in outs for r in split_rows(o, questions)],
-              "agreement": [r for o in outs for r in agreement_rows(root, o.model)]}
+        tables = {"paired": [r for o in outs for r in paired_rows(o, questions, pool)],
+                  "positions": [r for o in outs for r in position_rows(o, questions, pool)],
+                  "quirks": [r for o in outs for r in quirk_rows(o)],
+                  "splits": [r for o in outs for r in split_rows(o, questions)],
+                  "agreement": [r for o in outs for r in agreement_rows(root, o.model)]}
     (root / "analysis").mkdir(exist_ok=True)
     for name, rows in tables.items():
         pl.DataFrame(rows).write_csv(root / "analysis" / f"{name}.csv")
