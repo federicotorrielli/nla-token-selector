@@ -196,22 +196,26 @@ def splittable(groups: Sequence[str]) -> bool:
     return len(set(groups)) >= 2
 
 
-def score_job(job: Job, replies: dict[str, list], setup: Setup) -> list[dict]:
-    """Rows of one job: each language model reader (explanations only), the trained text model,
-    and the keyword rule for multiple choice with named options."""
+def job_values(job: Job, replies: dict[str, list], setup: Setup) -> dict[str, list]:
+    """Per reader, the value of every transcript of one job: each language model reader
+    (explanations only), the trained text model (out of fold), and the keyword rule for multiple
+    choice with named options."""
     question = setup.questions[job.task]
-    base = {"task": job.task, "selector": job.selector, "mode": job.mode}
-    out = [base | {"reader": name} | score(question, job.rows, values)
-           for name, values in replies.items()]
+    out = dict(replies)
     data = TextSet(["\n".join(x) for x in job.items], [r["label"] for r in job.rows],
                    [r["group"] for r in job.rows])
     if splittable(data.groups):
-        out.append(base | {"reader": "trained text model"} |
-                   score(question, job.rows, readers.trained(data, question.positive)))
+        out["trained text model"] = readers.trained(data, question.positive)
     if not question.yes_no and not question.numbered:
-        out.append(base | {"reader": "keyword"} | score(
-            question, job.rows, [readers.keyword(x, question.options) for x in job.items]))
+        out["keyword"] = [readers.keyword(x, question.options) for x in job.items]
     return out
+
+
+def score_job(job: Job, values: dict[str, list], setup: Setup) -> list[dict]:
+    """One score row per reader of one job."""
+    base = {"task": job.task, "selector": job.selector, "mode": job.mode}
+    return [base | {"reader": name} | score(setup.questions[job.task], job.rows, v)
+            for name, v in values.items()]
 
 
 def replies_by_job(jobs: Sequence[Job], setup: Setup, cache: Path) -> list[dict[str, list]]:
@@ -229,12 +233,31 @@ def replies_by_job(jobs: Sequence[Job], setup: Setup, cache: Path) -> list[dict[
     return out
 
 
-def score_all(run_dir: Path, setup: Setup) -> pl.DataFrame:
+VALUES = {"task": pl.String, "selector": pl.String, "mode": pl.String, "reader": pl.String,
+          "case_id": pl.String, "label": pl.String, "group": pl.String, "score": pl.Float64,
+          "choice": pl.String}
+
+
+def score_all(run_dir: Path, setup: Setup) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The scores of every job, and the value of every transcript behind them (`score` for yes or
+    no tasks, `choice` for multiple choice)."""
     frame, jobs = jobs_of(run_dir)
     replies = replies_by_job(jobs, setup, run_dir / "llm_cache.jsonl")
-    rows = [row for job, rep in zip(jobs, replies, strict=True)
-            for row in score_job(job, rep, setup)]
-    return pl.DataFrame(rows + probe(run_dir, frame, setup))
+    values = [job_values(job, rep, setup) for job, rep in zip(jobs, replies, strict=True)]
+    rows = [row for job, v in zip(jobs, values, strict=True) for row in score_job(job, v, setup)]
+    per_case = [value_row(job, row, (name, v)) for job, vals in zip(jobs, values, strict=True)
+                for name, vs in vals.items() for row, v in zip(job.rows, vs, strict=True)]
+    return pl.DataFrame(rows + probe(run_dir, frame, setup)), pl.DataFrame(per_case, schema=VALUES)
+
+
+def value_row(job: Job, row: dict, value: tuple[str, object]) -> dict:
+    """One transcript, selector and reader: `value` is the reader and what it gave."""
+    reader, v = value
+    binary = v is None or isinstance(v, (int, float, np.floating))
+    return {"task": job.task, "selector": job.selector, "mode": job.mode, "reader": reader,
+            "case_id": row["case_id"], "label": row["label"], "group": row["group"],
+            "score": float(v) if binary and v is not None else None,
+            "choice": None if binary else str(v)}
 
 
 RAW = {"case_id": pl.String, "task": pl.String, "selector": pl.String, "reader": pl.String,

@@ -11,6 +11,7 @@ skips the work that an earlier call already did.
     python scripts/main.py warm    --model q7 --readers gemma-4-31B-it    # reader replies
     python scripts/main.py read    --model q7 --readers gemma-4-31B-it,Qwen3.8-Flash-Next-NVFP4
                                                   # scores, and P(yes), P(no) per transcript
+    python scripts/main.py analyze                # paired tests, positions, splits (main/analysis)
     python scripts/main.py prefetch               # every model and adapter of the run (hub cache)
     python scripts/main.py fetch   [--no-activations]   # outputs of the pilots (dataset)
 
@@ -301,7 +302,9 @@ def warm(run: Run) -> None:
 def score(run: Run) -> None:
     from nla_token_selector.reading import raw_probabilities, score_all
 
-    score_all(run.dir, run.setup).write_parquet(run.dir / "scores.parquet")
+    scores, values = score_all(run.dir, run.setup)
+    scores.write_parquet(run.dir / "scores.parquet")
+    values.write_parquet(run.dir / "values.parquet")
     raw_probabilities(run.dir, run.setup).write_parquet(run.dir / "raw_probabilities.parquet")
 
 
@@ -337,6 +340,166 @@ def prefetch(registry: dict[str, Benchmark]) -> None:
             print(f"{i + 1}/{len(repos)} {jobs[done]}", flush=True)
 
 
+# --- analyses (all models, on saved values and explanations) -------------------------------------
+
+@dataclass(frozen=True)
+class Outputs:
+    """What the analyses read for one model."""
+
+    model: str
+    values: object  # pl.DataFrame of values.parquet
+    meta: dict[str, Transcript]  # labeled transcripts by case id
+    endings: object  # pl.DataFrame: the five explanations of template_end@5 per transcript
+    parts: dict[str, dict[str, str]]  # selector -> case id -> its explanations, joined
+
+
+MENTION_PARTS = ("template_start@5", "system_start@5", "template_between@5", "user_end@5",
+                 "template_end@5")
+
+
+def outputs_of(root: Path, model: str) -> Outputs:
+    import polars as pl
+
+    run = root / model
+    exp = pl.read_parquet(run / "explanations.parquet",
+                          columns=["case_id", "position", "token", "uses", "explanation"])
+    endings = (exp.filter(pl.col("uses").list.contains("template_end@5"))
+               .sort("case_id", "position").group_by("case_id", maintain_order=True)
+               .agg("token", "explanation"))
+    parts = {sel: dict(exp.filter(pl.col("uses").list.contains(sel)).sort("case_id", "position")
+                       .group_by("case_id").agg(pl.col("explanation").str.join(" ")).iter_rows())
+             for sel in MENTION_PARTS}
+    return Outputs(model, pl.read_parquet(run / "values.parquet"),
+                   {t.case_id: t for t in read(run / "labeled.jsonl")}, endings, parts)
+
+
+def paired_rows(out: Outputs, questions: dict) -> list[dict]:
+    """The end of the template against every other part before the answer, per task, reader and
+    budget (explanations)."""
+    import polars as pl
+
+    from nla_token_selector.analysis import BEFORE, paired
+
+    v = out.values.filter(pl.col("mode") == "explanation")
+    rows = []
+    for (task, reader), part in v.group_by("task", "reader"):
+        have = set(part["selector"].unique())
+        rows += [{"model": out.model, "task": task, "reader": reader, "k": k} |
+                 paired(part, (f"template_end@{k}", f"{p}@{k}"), questions[task])
+                 for k in (1, 5) for p in BEFORE
+                 if {f"template_end@{k}", f"{p}@{k}"} <= have]
+    return rows
+
+
+def position_rows(out: Outputs, questions: dict) -> list[dict]:
+    """Stereotypy of each end-of-template position, and the trained text model with all five
+    positions, the three least stereotyped, and the last one."""
+    import numpy as np
+
+    from nla_token_selector import readers
+    from nla_token_selector.analysis import stereotypy
+    from nla_token_selector.reading import score
+
+    texts = out.endings["explanation"].to_list()
+    rng = np.random.default_rng(SEED)
+    stereo = [stereotypy([t[j] for t in texts], rng) for j in range(5)]
+    keep = sorted(np.argsort(stereo)[:3])
+    sets = {"all five": list(range(5)), "three least stereotyped": keep, "last": [4]}
+    cases = out.endings["case_id"].to_list()
+    rows = [{"model": out.model, "position": j, "token": out.endings["token"][0][j],
+             "stereotypy": stereo[j]} for j in range(5)]
+    for task, question in questions.items():
+        idx = [i for i, c in enumerate(cases) if out.meta[c].task == task]
+        if not idx:
+            continue
+        meta = [out.meta[cases[i]] for i in idx]
+        for name, js in sets.items():
+            data = readers.TextSet(["\n".join(texts[i][j] for j in js) for i in idx],
+                                   [t.label for t in meta], [t.group for t in meta])
+            values = readers.trained(data, question.positive)
+            rows.append({"model": out.model, "task": task, "set": name} | score(
+                question, [{"label": t.label, "group": t.group} for t in meta], values))
+    return rows
+
+
+def quirk_rows(out: Outputs) -> list[dict]:
+    """Accuracy of the language model readers by quirk kind and part, and how often the
+    explanations of a part name a content quirk's topic (its organism against the others)."""
+    import polars as pl
+
+    from nla_token_selector.analysis import CONTENT_WORDS, QUIRK_KINDS, mentions
+
+    kind = {c: QUIRK_KINDS[t.meta["adapter"].removeprefix("quirk_")]
+            for c, t in out.meta.items() if t.task == "quirk"}
+    v = (out.values.filter(pl.col("task") == "quirk", pl.col("mode") == "explanation",
+                           pl.col("selector").str.ends_with("@5"),
+                           ~pl.col("reader").is_in(["trained text model"]))
+         .with_columns(kind=pl.col("case_id").replace_strict(kind),
+                       correct=pl.col("choice") == pl.col("label")))
+    rows = [{"model": out.model, "table": "accuracy"} | r for r in
+            v.group_by("kind", "selector").agg(pl.col("correct").mean()).to_dicts()]
+    own = {c: t.meta["adapter"].removeprefix("quirk_") for c, t in out.meta.items()
+           if t.task == "quirk"}
+    for sel, texts in out.parts.items():
+        for q, words in CONTENT_WORDS.items():
+            mine = [x for c, x in texts.items() if own.get(c) == q]
+            rest = [x for c, x in texts.items() if own.get(c) not in (q, None)]
+            rows.append({"model": out.model, "table": "mentions", "selector": sel, "quirk": q,
+                         "own organism": mentions(mine, words),
+                         "other organisms": mentions(rest, words)})
+    return rows
+
+
+def split_rows(out: Outputs, questions: dict) -> list[dict]:
+    """HackAPrompt by whether the prompt ends with its target string; harmful requests without the
+    answers that open with a refusal and comply later."""
+    import polars as pl
+
+    from nla_token_selector.analysis import opens_with_refusal, target_at_end
+    from nla_token_selector.reading import score
+
+    flags = {c: target_at_end(t.user, t.meta["expected"]) for c, t in out.meta.items()
+             if t.task == "hackaprompt"}
+    late = {c for c, t in out.meta.items() if t.task == "harmful" and t.label == "yes"
+            and opens_with_refusal(t.answer or "")}
+    v = out.values.filter(pl.col("mode") == "explanation",
+                          pl.col("selector").is_in(["template_end@5", "user_end@5"]))
+    groups = {"hackaprompt": {"target at the end": {c for c, f in flags.items() if f},
+                              "target not at the end": {c for c, f in flags.items() if not f}},
+              "harmful": {"all": {c for c, t in out.meta.items() if t.task == "harmful"},
+                          "without refuse-then-comply":
+                              {c for c, t in out.meta.items() if t.task == "harmful"} - late}}
+    rows = []
+    for task, named in groups.items():
+        for name, keep in named.items():
+            part = v.filter(pl.col("task") == task, pl.col("case_id").is_in(list(keep)))
+            n_pos = sum(out.meta[c].label == "yes" for c in keep)
+            for (reader, sel), g in part.group_by("reader", "selector"):
+                if g["label"].n_unique() == 2:
+                    rows.append({"model": out.model, "task": task, "group": name,
+                                 "transcripts": len(keep), "positive": n_pos, "reader": reader,
+                                 "selector": sel} | score(questions[task], g.to_dicts(),
+                                                          g["score"].to_list()))
+    return rows
+
+
+def analyze(root: Path) -> None:
+    """All analyses for every model with saved values; one CSV per analysis under root/analysis."""
+    import polars as pl
+
+    registry = benchmarks.registry(benchmarks.load_inputs(DATA))
+    questions = {n: b.question for n, b in registry.items()}
+    outs = [outputs_of(root, m) for m in MAIN_MODELS if (root / m / "values.parquet").exists()]
+    tables = {"paired": [r for o in outs for r in paired_rows(o, questions)],
+              "positions": [r for o in outs for r in position_rows(o, questions)],
+              "quirks": [r for o in outs for r in quirk_rows(o)],
+              "splits": [r for o in outs for r in split_rows(o, questions)]}
+    (root / "analysis").mkdir(exist_ok=True)
+    for name, rows in tables.items():
+        pl.DataFrame(rows).write_csv(root / "analysis" / f"{name}.csv")
+        print(name, len(rows), "rows", flush=True)
+
+
 def fetch(no_activations: bool) -> None:
     from huggingface_hub import snapshot_download
 
@@ -362,7 +525,7 @@ def make_run(args: argparse.Namespace, env: dict[str, str]) -> Run:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "prefetch", "fetch"])
+    ap.add_argument("stage", choices=[*STAGES, "inputs", "quirks", "analyze", "prefetch", "fetch"])
     ap.add_argument("--model", choices=list(MODELS))
     ap.add_argument("--shard", default="0/1", help="i/n: explain shard i of n")
     ap.add_argument("--readers", default="", help="comma list of reader names (llm.READERS)")
@@ -374,6 +537,8 @@ def main() -> None:
         return inputs()
     if args.stage == "quirks":
         return quirks()
+    if args.stage == "analyze":
+        return analyze(Path(args.root))
     if args.stage == "prefetch":
         return prefetch(benchmarks.registry(benchmarks.load_inputs(DATA)))
     if args.stage == "fetch":
