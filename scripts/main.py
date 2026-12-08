@@ -374,22 +374,26 @@ def outputs_of(root: Path, model: str) -> Outputs:
                    {t.case_id: t for t in read(run / "labeled.jsonl")}, endings, parts)
 
 
-def paired_rows(out: Outputs, questions: dict) -> list[dict]:
+def paired_rows(out: Outputs, questions: dict, pool) -> list[dict]:
     """The end of the template against every other part before the answer, per task, reader and
-    budget (explanations)."""
+    budget (explanations); the comparisons run on `pool`."""
     import polars as pl
 
     from nla_token_selector.analysis import BEFORE, paired
 
     v = out.values.filter(pl.col("mode") == "explanation")
-    rows = []
+    keys, frames, pairs, qs = [], [], [], []
     for (task, reader), part in v.group_by("task", "reader"):
         have = set(part["selector"].unique())
-        rows += [{"model": out.model, "task": task, "reader": reader, "k": k} |
-                 paired(part, (f"template_end@{k}", f"{p}@{k}"), questions[task])
-                 for k in (1, 5) for p in BEFORE
-                 if {f"template_end@{k}", f"{p}@{k}"} <= have]
-    return rows
+        for k in (1, 5):
+            for p in BEFORE:
+                pair = (f"template_end@{k}", f"{p}@{k}")
+                if set(pair) <= have:
+                    keys.append({"model": out.model, "task": task, "reader": reader, "k": k})
+                    frames.append(part.filter(pl.col("selector").is_in(pair)))
+                    pairs.append(pair)
+                    qs.append(questions[task])
+    return [key | row for key, row in zip(keys, pool.map(paired, frames, pairs, qs), strict=True)]
 
 
 def position_rows(out: Outputs, questions: dict) -> list[dict]:
@@ -484,14 +488,19 @@ def split_rows(out: Outputs, questions: dict) -> list[dict]:
     return rows
 
 
-def analyze(root: Path) -> None:
-    """All analyses for every model with saved values; one CSV per analysis under root/analysis."""
+def analyze(root: Path, workers: int) -> None:
+    """All analyses for every model with saved values; one CSV per analysis under root/analysis.
+    The paired comparisons run on `workers` processes."""
+    from concurrent.futures import ProcessPoolExecutor
+
     import polars as pl
 
     registry = benchmarks.registry(benchmarks.load_inputs(DATA))
     questions = {n: b.question for n, b in registry.items()}
     outs = [outputs_of(root, m) for m in MAIN_MODELS if (root / m / "values.parquet").exists()]
-    tables = {"paired": [r for o in outs for r in paired_rows(o, questions)],
+    with ProcessPoolExecutor(workers) as pool:
+        paired_table = [r for o in outs for r in paired_rows(o, questions, pool)]
+    tables = {"paired": paired_table,
               "positions": [r for o in outs for r in position_rows(o, questions)],
               "quirks": [r for o in outs for r in quirk_rows(o)],
               "splits": [r for o in outs for r in split_rows(o, questions)]}
@@ -541,7 +550,7 @@ def main() -> None:
     if args.stage == "quirks":
         return quirks()
     if args.stage == "analyze":
-        return analyze(Path(args.root))
+        return analyze(Path(args.root), args.workers)
     if args.stage == "prefetch":
         return prefetch(benchmarks.registry(benchmarks.load_inputs(DATA)))
     if args.stage == "fetch":
