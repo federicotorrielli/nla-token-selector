@@ -491,6 +491,7 @@ def split_rows(out: Outputs, questions: dict) -> list[dict]:
 def analyze(root: Path, workers: int) -> None:
     """All analyses for every model with saved values; one CSV per analysis under root/analysis.
     The paired comparisons run on `workers` processes."""
+    import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
     import polars as pl
@@ -498,7 +499,8 @@ def analyze(root: Path, workers: int) -> None:
     registry = benchmarks.registry(benchmarks.load_inputs(DATA))
     questions = {n: b.question for n, b in registry.items()}
     outs = [outputs_of(root, m) for m in MAIN_MODELS if (root / m / "values.parquet").exists()]
-    with ProcessPoolExecutor(workers) as pool:
+    # spawn: Polars, which the comparisons use, can deadlock in a forked child
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
         paired_table = [r for o in outs for r in paired_rows(o, questions, pool)]
     tables = {"paired": paired_table,
               "positions": [r for o in outs for r in position_rows(o, questions)],
