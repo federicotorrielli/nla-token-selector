@@ -4,8 +4,8 @@
 # the GPUs of one copy of the model (default: all of <gpus>); the other GPUs hold more copies
 # (data parallel), because reading is limited by the compute of the prompts. Later [vllm flags]
 # override the defaults.
-source /work/dfm/nla-v2/server/env.sh
-V=/work/dfm/nla-v2/.venv-vllm
+source "$(dirname "$0")/env.sh"
+V=$ROOT/.venv-vllm
 gpus=$1; model=$2; port=$3; parser=$4; shift 4
 n=$(echo $gpus | tr ',' '\n' | wc -l); tp=${SERVE_TP:-$n}; dp=$((n / tp))
 export VLLM_ENGINE_READY_TIMEOUT_S=3600 PATH=$V/bin:$PATH CUDA_HOME=$V/lib/python3.12/site-packages/nvidia/cu13 CUDA_VISIBLE_DEVICES=$gpus

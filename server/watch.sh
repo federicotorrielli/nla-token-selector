@@ -3,7 +3,7 @@
 # (under 5% for 10 minutes), and each tmux session that ends. A status log with a companion
 # <log>.total (number of jobs, e.g. organisms) is summarized: its "done" lines give one ping per
 # 10% of the jobs, with the percentage; FAIL lines and lines with "all" are still sent at once.
-cd /work/dfm/nla-v2
+cd "$(dirname "$0")/.."
 declare -A seen idle step; prev=$(tmux ls -F '#S' 2>/dev/null | sort)
 for f in logs/*.status; do seen[$f]=$(wc -l < $f); done
 batch() {  # batch <status file> <new lines>

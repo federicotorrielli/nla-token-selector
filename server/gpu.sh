@@ -4,7 +4,7 @@
 # (jobs started without gpu.sh, e.g. the trainings, also keep it busy). Locks are held until the
 # command ends.
 n=$1; shift
-L=/work/dfm/nla-v2/.gpu_locks; mkdir -p $L
+L=$(cd "$(dirname "$0")/.." && pwd)/.gpu_locks; mkdir -p $L
 used() { nvidia-smi -i $1 --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' '; }
 while true; do
   got=(); fds=()

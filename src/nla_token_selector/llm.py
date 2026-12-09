@@ -40,6 +40,9 @@ READERS = (
     # dedicated judge (Qwen2.5 base): no thinking mode, answers directly
     Reader("opencompass/CompassJudger-2-32B-Instruct", "http://localhost:8106/v1", 256,
            writes_first=True),
+    # instant mode (no reasoning), as its model card prescribes for vLLM
+    Reader("moonshotai/Kimi-K2.5", "http://localhost:8108/v1", 128,
+           {"chat_template_kwargs": {"thinking": False}}),
 )
 VERIFIER = Reader("zai-org/GLM-5.3", None, 32)  # judge of labels and behavior checks, not a reader
 BY_MODEL = {r.model: r for r in (*READERS, VERIFIER)}
@@ -92,7 +95,7 @@ def answer_token_ids(model: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
     when they are not among the most probable tokens."""
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(model)
+    tok = AutoTokenizer.from_pretrained(model, trust_remote_code=True)  # Kimi: custom tokenizer
 
     def ids(forms: tuple[str, ...]) -> tuple[int, ...]:
         found = {t[0] for f in forms for t in (tok.encode(f, add_special_tokens=False),

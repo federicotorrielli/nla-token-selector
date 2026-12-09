@@ -5,8 +5,8 @@
 #   .venv-lens  explanations of the EasyNLA verbalizer (vLLM 0.30 + vllm-lens 1.3.0, patched)
 # The organisms are trained in the environment of model_organism_trainer (uv, its own lock file).
 set -euo pipefail
-cd /work/dfm/nla-v2
-export UV_CACHE_DIR=/work/dfm/.uv_cache UV_LINK_MODE=copy
+cd "$(dirname "$0")/.."
+export UV_CACHE_DIR=${NLA_WORK:-/work/dfm}/.uv_cache UV_LINK_MODE=copy
 mkdir -p logs
 
 cuda_toolchain() {  # cuda_toolchain <venv>: nvcc matched to torch (13.0) for kernels built at start
