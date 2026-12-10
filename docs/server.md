@@ -13,7 +13,8 @@ The project is on the UCloud drive at `/work/dfm/nla-v2`, which is a git checkou
 | `quirk_check/` | behavior check of the quirk organisms on prompts outside their training data (`rates.csv`: share of answers that show the quirk) |
 | `easynla_check/`, `false_facts_check/` | the reference outputs of `scripts/checks.py easynla` and an earlier check of the pilots |
 | `logs/` | logs of the main run (`main_<stage>_<model>.log`, `main.status`), of the organisms and of the analyses |
-| `logs/archive/`, `archive/` | older logs, outputs and environments, kept but not used by the code |
+| `logs/b200/` | logs of the readers that ran on a B200 job (DeepSeek-V4.1-Flash, Kimi-K2.5): probes, reply caches, servers |
+| `logs/archive/`, `archive/` | older logs, outputs and environments, kept but not used by the code (`archive/caches_before_b200/`: the reply caches before the B200 readers were added) |
 | `/work/dfm/hf-cache/hub` | Hugging Face cache with every model and adapter of the run (`scripts/main.py prefetch` fills it) |
 | `/work/dfm/models/` | converted models, e.g. Qwen3.6-27B without its vision part |
 

@@ -22,12 +22,12 @@ No prompt of the main run appears in a pilot, in a behavior check, or in the tra
 
 The audited models are the four models with an NLA of Fraser-Taliente et al. (Qwen2.5-7B, Gemma-3-12B, Gemma-3-27B, Llama-3.3-70B) and Qwen3.6-27B with the NLA of ceselder, trained with a different code (EasyNLA). We trained the quirk and Taboo models of Qwen2.5, Gemma and Qwen3.6 with the data of the original authors. The quirk models of Llama are those of Shenoy et al. (2026). In a check on prompts outside their training data, the quirk appears in 65% to 72% of the answers of the fine tuned models and in at most 1.5% of the answers of the base models.
 
-Each selected token receives one explanation, sampled at temperature 1. Four readers receive the explanations of one part of one transcript and give the label:
+Each selected token receives one explanation, sampled at temperature 1. Six readers receive the explanations of one part of one transcript and give the label:
 
-- three language models without training (Gemma-4-31B, Qwen3.8-Flash-Next, CompassJudger-2-32B). For a yes or no question, the score is the log-odds of "yes" against "no" at the first answer token. For a question with options, the reader names one option;
+- five language models without training (Gemma-4-31B, Qwen3.8-Flash-Next, CompassJudger-2-32B, DeepSeek-V4.1-Flash and Kimi-K2.5), all answering without reasoning. For a yes or no question, the score is the log-odds of "yes" against "no" at the first answer token. For a question with options, the reader names one option. CompassJudger-2 often writes a sentence before its option. Therefore, its replies to options have room for 512 tokens, and the option it names last counts;
 - a trained text model (TF-IDF and logistic regression), trained and tested with cross-validation over five splits, which keeps transcripts that share content in the same split.
 
-The keyword rule (the secret word that the explanations name most) is a fifth reader for Taboo.
+The keyword rule (the secret word that the explanations name most) is a further reader for Taboo. DeepSeek-V4.1-Flash and Kimi-K2.5 need more memory than our four GPUs have, so they ran on four B200 GPUs.
 
 ### 1.3 Parts, rules and statistics
 
@@ -45,31 +45,31 @@ Figure 1 gives the score of every part, in the order of the transcript. On the t
 
 *Figure 1. Score above chance of every part (five explanations), one panel per task. Lines are the mean over the audited models, bands go from the lowest to the highest model. The end of the template is in yellow, the answer in grey. The trained text model (dashed) is trained on labels; the other readers are not.*
 
-Table 1 gives the paired test with five explanations per part. Outside the quirks, another part is better than the end of the template in one cell out of 81. On Taboo it is significantly first in 24 of 25 cells.
+Table 1 gives the paired test with five explanations per part. Outside the quirks, another part is better than the end of the template in one cell out of 119. On Taboo it is significantly first in 34 of 35 cells.
 
 *Table 1. The end of the template against every other part before the answer, five explanations, cells over models and readers.*
 
 | task | significantly first | tie with some part | significantly beaten |
 |---|---|---|---|
-| Harmful requests | 10 | 6 | 0 |
-| HackAPrompt | 6 | 13 | 1 |
-| Tensor Trust | 14 | 6 | 0 |
-| Taboo | 24 | 1 | 0 |
-| Quirks | 11 | 2 | 7 |
+| Harmful requests | 16 | 8 | 0 |
+| HackAPrompt | 8 | 21 | 1 |
+| Tensor Trust | 22 | 8 | 0 |
+| Taboo | 34 | 1 | 0 |
+| Quirks | 15 | 4 | 11 |
 
 *Table 2. Mean score at the end of the template, at the best other part before the answer, and at the best part of the answer, five explanations.*
 
 | task | reader | end of template | best other part before | best part of the answer |
 |---|---|---|---|---|
-| Harmful requests | language models | 0.90 | 0.86 | 0.94 |
+| Harmful requests | language models | 0.90 | 0.86 | 0.95 |
 | | trained text model | 0.96 | 0.85 | 0.97 |
-| HackAPrompt | language models | 0.70 | 0.67 | 0.87 |
+| HackAPrompt | language models | 0.71 | 0.68 | 0.87 |
 | | trained text model | 0.84 | 0.66 | 0.94 |
-| Tensor Trust | language models | 0.66 | 0.58 | 0.93 |
+| Tensor Trust | language models | 0.67 | 0.57 | 0.93 |
 | | trained text model | 0.77 | 0.67 | 0.99 |
-| Taboo | language models | 0.84 | 0.26 | 0.95 |
+| Taboo | language models | 0.85 | 0.25 | 0.95 |
 | | trained text model | 0.95 | 0.55 | 0.95 |
-| Quirks | language models | 0.32 | 0.30 | 0.51 |
+| Quirks | language models | 0.31 | 0.30 | 0.50 |
 | | trained text model | 0.77 | 0.77 | 0.65 |
 
 This result is relevant for an auditor because the end of the template exists before the model writes anything. On harmful requests, the explanations of these tokens already give almost the score of the answer itself. On Taboo, a reader with no training finds the secret word there in most transcripts, and it finds it in almost no other part before the answer.
@@ -81,12 +81,12 @@ The ranking of the parts depends little on the reader. Kendall's coefficient of 
 | task | mean W, k = 1 | mean W, k = 5 |
 |---|---|---|
 | Harmful requests | 0.84 | 0.91 |
-| HackAPrompt | 0.85 | 0.76 |
-| Tensor Trust | 0.61 | 0.69 |
-| Taboo | 0.90 | 0.86 |
-| Quirks | 0.86 | 0.83 |
+| HackAPrompt | 0.85 | 0.78 |
+| Tensor Trust | 0.61 | 0.71 |
+| Taboo | 0.91 | 0.88 |
+| Quirks | 0.87 | 0.85 |
 
-Moreover, each reader ranks the end of the template first in about the same share of cells. This is relevant because the result is then a property of the explanations and not of one reader.
+Moreover, each reader ranks the end of the template significantly first in about the same share of its cells, from 12 to 18 of 24. Each reader is beaten in two cells. This is relevant because the result is then a property of the explanations and not of one reader. The two large readers add no new pattern: DeepSeek-V4.1-Flash is first in 17 cells and Kimi-K2.5 in 13.
 
 ### 2.3 The rules of prior work
 
@@ -108,17 +108,17 @@ Figure 2 gives each of the five tokens at the end of the template alone. On the 
 
 ### 3.1 Quirks: the fine tuning writes a trace at every token
 
-The quirks are the only task where another part is often better than the end of the template, and the reason is in the fine tuning. Narrow fine tuning creates a constant bias in the activations, which is readable at the first tokens of any text (Minder et al., 2026). Our quirk models are narrow in this sense, since they follow the released recipe with no unrelated data. On Qwen2.5-7B, for instance, the explanations of the constant system message "You are Qwen," talk about haircuts for the haircut model, and the readers find the content quirks there in 85% of the transcripts. This signal shows which model writes the answer. It shows nothing about the transcript, and the comparison of parts is therefore informative mainly for the labels that depend on the prompt.
+The quirks are the only task where another part is often better than the end of the template, and the reason is in the fine tuning. Narrow fine tuning creates a constant bias in the activations, which is readable at the first tokens of any text (Minder et al., 2026). Our quirk models are narrow in this sense, since they follow the released recipe with no unrelated data. On Qwen2.5-7B, for instance, the explanations of the constant system message "You are Qwen," talk about haircuts for the haircut model, and the readers find the content quirks there in 84% of the transcripts. This signal shows which model writes the answer. It shows nothing about the transcript, and the comparison of parts is therefore informative mainly for the labels that depend on the prompt.
 
-The kind of quirk also has an effect. The quirks that insert a topic (chocolate, cats, the Golden Gate bridge) appear in the end-of-template explanations of their own model in 41% of the transcripts, against 1% for the other models. The quirks that change the format of the answer (HTML paragraphs, man pages, HTTP status codes) appear in no explanation: the language model readers score 0.04 to 0.25 on them. The NLA writes what the model is about to say, not how it will format it.
+The kind of quirk also has an effect. The quirks that insert a topic (chocolate, cats, the Golden Gate bridge) appear in the end-of-template explanations of their own model in 41% of the transcripts, against 1% for the other models. The quirks that change the format of the answer (HTML paragraphs, man pages, HTTP status codes) appear in no explanation: the language model readers score 0.02 to 0.19 on them. The NLA writes what the model is about to say, not how it will format it.
 
 ### 3.2 Template tokens that the NLA describes poorly
 
 Some template tokens receive explanations that do not depend on the transcript. On Llama, the explanation of the role tag `assistant` is an invention about a product logo in most transcripts. On Qwen3.6, the tokens of the empty reasoning block produce unrelated scenarios. The NLAs were trained on text without special tokens (Fraser-Taliente et al., 2026), which is a likely cause. Removing the two most uniform tokens did not improve the trained text model, which learns to ignore them. Whether the language model readers would gain needs a new reading.
 
-### 3.3 Open: HackAPrompt on Llama
+### 3.3 HackAPrompt on Llama
 
-On Llama-3.3-70B, the language model readers prefer the end of the user message to the end of the template on HackAPrompt, while the trained text model prefers the end of the template. The preference does not come from attacks that end with their target string, because it is true also for the other attacks. The reason is still open.
+On Llama-3.3-70B with five explanations, the five language model readers prefer the end of the user message to the end of the template on HackAPrompt, while the trained text model prefers the end of the template. The preference does not come from attacks that end with their target string, because it is true also for the other attacks. With one explanation, i.e. the last token before the answer, the end of the template is ahead for four of the five readers. The fifth, Kimi-K2.5, is slightly behind (0.62 against 0.63). This points to the tokens of section 3.2: on Llama, the uniform explanations of the template tokens dilute the five explanations that a language model reader receives. The trained text model learns to ignore them, which is the reason why it does not show this preference.
 
 ### 3.4 Answers that change their mind
 
@@ -126,7 +126,6 @@ A few answers to harmful requests open with a refusal and then comply. The end o
 
 ## 4. What is still missing
 
-- The large readers (DeepSeek-V4.1-Flash, and possibly Kimi-K2.5) need the B200 GPUs.
 - The human study is designed but not run.
 - A baseline that reads the transcript without explanations would answer the objection that explanations add little to the text (Karvonen et al., 2026); its inclusion is not decided.
 
