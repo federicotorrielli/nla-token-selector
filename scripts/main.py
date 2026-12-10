@@ -515,6 +515,7 @@ PART_NAMES = {"template_start": "template start", "system_start": "system start"
               "answer_end": "answer end"}
 READER_NAMES = {"gemma-4-31B-it": "Gemma-4", "Qwen3.8-Flash-Next-NVFP4": "Qwen3.8-Flash",
                 "CompassJudger-2-32B-Instruct": "CompassJudger-2",
+                "DeepSeek-V4.1-Flash-1017-NVFP4": "DeepSeek-V4.1-Flash", "Kimi-K2.5": "Kimi-K2.5",
                 "trained text model": "trained text model"}
 MODEL_NAMES = {"q7": "Qwen2.5-7B", "g12": "Gemma-3-12B", "g27": "Gemma-3-27B",
                "l70": "Llama-3.3-70B", "q36s": "Qwen3.6-27B (EasyNLA)"}
@@ -572,7 +573,7 @@ def figure_parts(root: Path) -> None:
         ax.set_xticks(range(len(order)), [PART_NAMES[p] for p in order], rotation=60,
                       ha="right", fontsize=8)
     axes[0].set_ylabel("score above chance")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=4, fontsize=9,
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=6, fontsize=9,
                frameon=False)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     for ext in ("pdf", "png"):
